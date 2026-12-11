@@ -1,0 +1,18 @@
+{
+  "name": "clipshell",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "clip": "tsx packages/cli/src/main.ts",
+    "test": "tsx --test packages/schema/src/schema.test.ts packages/compile/src/compile.test.ts packages/cli/src/render.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  }
+}

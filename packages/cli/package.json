@@ -1,0 +1,13 @@
+{
+  "name": "@clipshell/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/run.ts"
+  },
+  "dependencies": {
+    "@clipshell/compile": "workspace:*",
+    "@clipshell/schema": "workspace:*"
+  }
+}

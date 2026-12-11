@@ -1,0 +1,22 @@
+# Put a source video at media/talk.mp4, then from the repo root:
+#   pnpm clip check examples/demo/reel.yaml
+#   pnpm clip render examples/demo/reel.yaml --profile preview
+preset: reel
+fps: 30
+size: [1080, 1920]
+maxMs: 30000
+assets:
+  talk:
+    src: media/talk.mp4
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 3000
+      - id: c2
+        asset: talk
+        srcInMs: 8000
+        srcOutMs: 12000
