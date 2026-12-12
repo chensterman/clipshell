@@ -1,4 +1,5 @@
 import { isVideoTrack, timelineDurationMs, type Issue, type Project } from "@clipshell/schema";
+import { facePolicy, parseFaceRef, trackOverlaps, type FaceIndex } from "./faces.ts";
 import { resolveInside } from "./paths.ts";
 
 export type AssetFacts = {
@@ -10,7 +11,7 @@ export type AssetFacts = {
 
 export function checkProject(
   project: Project,
-  opts: { projectDir: string; facts: Record<string, AssetFacts> },
+  opts: { projectDir: string; facts: Record<string, AssetFacts>; faces?: Record<string, FaceIndex> },
 ): Issue[] {
   const issues: Issue[] = [];
   const [width, height] = project.size;
@@ -147,6 +148,8 @@ export function checkProject(
     }
   }
 
+  if (opts.faces) issues.push(...faceIssues(project, opts.faces));
+
   const durationMs = timelineDurationMs(project);
   if (project.maxMs != null && durationMs > project.maxMs) {
     issues.push({
@@ -155,5 +158,87 @@ export function checkProject(
     });
   }
 
+  return issues;
+}
+
+function faceIssues(project: Project, faces: Record<string, FaceIndex>): Issue[] {
+  const issues: Issue[] = [];
+  const story = project.tracks.find(isVideoTrack);
+  const policy = facePolicy(project);
+  for (const id of policy.blur) {
+    if (policy.keep.has(id)) {
+      issues.push({
+        code: "face_conflict",
+        message: `face:${id} is both blurred and kept.`,
+      });
+    }
+  }
+
+  const seen = new Set<string>();
+  for (const clip of story?.clips ?? []) {
+    if (clip.reframe) {
+      const id = parseFaceRef(clip.reframe.follow);
+      const index = id ? faces[clip.asset] : undefined;
+      if (!id || !index) {
+        issues.push({
+          code: "face_index_missing",
+          clipId: clip.id,
+          assetId: clip.asset,
+          message: `${clip.id} follows ${clip.reframe.follow}, but ${clip.asset} has no face index. Run clip index.`,
+        });
+      } else {
+        const track = index.tracks.find((item) => item.id === id);
+        if (!track) {
+          issues.push({
+            code: "face_unknown",
+            clipId: clip.id,
+            assetId: clip.asset,
+            message: `${clip.asset} has no track ${clip.reframe.follow}.`,
+          });
+        } else if (!trackOverlaps(track, clip)) {
+          issues.push({
+            code: "face_unseen",
+            clipId: clip.id,
+            assetId: clip.asset,
+            message: `${clip.reframe.follow} does not appear during ${clip.id}.`,
+          });
+        }
+      }
+    }
+
+    const index = faces[clip.asset];
+    if (!index) continue;
+    for (const track of index.tracks) {
+      const key = `${clip.asset}:${track.id}`;
+      if (seen.has(key) || !trackOverlaps(track, clip)) continue;
+      seen.add(key);
+      if (policy.blur.has(track.id) || policy.keep.has(track.id)) continue;
+      const still = track.still ? ` Look at ${track.still}.` : "";
+      issues.push({
+        code: "face_unhandled",
+        assetId: clip.asset,
+        message: `face:${track.id} in ${clip.asset} is neither blurred nor kept.${still}`,
+      });
+    }
+  }
+
+  const loaded = Object.keys(faces).length > 0;
+  if (!loaded && (policy.blur.size > 0 || policy.keep.size > 0)) {
+    issues.push({
+      code: "face_index_missing",
+      message: "Effects name face tracks, but no face index is loaded. Run clip index.",
+    });
+  }
+  if (loaded) {
+    for (const id of new Set([...policy.blur, ...policy.keep])) {
+      const found = Object.values(faces).some((index) => index.tracks.some((track) => track.id === id));
+      if (!found) {
+        issues.push({
+          code: "face_unknown",
+          message: `No indexed track face:${id}.`,
+        });
+      }
+    }
+  }
   return issues;
 }

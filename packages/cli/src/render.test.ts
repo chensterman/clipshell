@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
+import { buildFaceIndex } from "./faces-media.ts";
 import { probeMedia } from "./media.ts";
 import { run } from "./run.ts";
 
@@ -266,3 +267,210 @@ tracks:
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("blur hides the chosen face and leaves the other sharp", async () => {
+  const dir = await tempProject();
+  try {
+    await mkdir(path.join(dir, "media"));
+    await mkdir(path.join(dir, ".clip", "index"), { recursive: true });
+    const src = path.join(dir, "media", "talk.mp4");
+    await exec("ffmpeg", [
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=blue:s=1080x1920:d=0.5:r=30,drawbox=x=80:y=180:w=30:h=30:color=red:t=fill,drawbox=x=700:y=400:w=100:h=100:color=green:t=fill",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:v",
+      "libx264",
+      src,
+    ]);
+    await writeFile(
+      path.join(dir, "reel.yaml"),
+      `
+assets:
+  talk:
+    src: media/talk.mp4
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 400
+effects:
+  - kind: blur_faces
+    tracks: [face:f1]
+    strength: 30
+  - kind: keep_faces
+    tracks: [face:f2]
+`,
+    );
+    await writeFile(
+      path.join(dir, ".clip", "index", "talk.faces.json"),
+      `${JSON.stringify({
+        assetId: "talk",
+        width: 1080,
+        height: 1920,
+        durationMs: 500,
+        tracks: [
+          { id: "f1", samples: [{ t: 0, x: 80, y: 180, w: 30, h: 30 }] },
+          { id: "f2", samples: [{ t: 0, x: 700, y: 400, w: 100, h: 100 }] },
+        ],
+      })}\n`,
+    );
+    let out = "";
+    let err = "";
+    const code = await run(["render", "--profile", "preview", "--json"], {
+      cwd: dir,
+      stdout: (chunk) => {
+        out += chunk;
+      },
+      stderr: (chunk) => {
+        err += chunk;
+      },
+    });
+    assert.equal(code, 0, `${out}\n${err}`);
+    const render = JSON.parse(out) as { output: string };
+    const blurred = await pixel(path.join(dir, render.output), 48, 98);
+    const kept = await pixel(path.join(dir, render.output), 375, 225);
+    assert.ok(blurred[2] > blurred[0], `blurred face should pick up the blue field, got ${blurred.join(",")}`);
+    assert.ok(kept[1] > kept[0] && kept[1] > kept[2], `kept face should stay green, got ${kept.join(",")}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("follow reframes onto the face instead of the frame center", async () => {
+  const dir = await tempProject();
+  try {
+    await mkdir(path.join(dir, "media"));
+    await mkdir(path.join(dir, ".clip", "index"), { recursive: true });
+    const src = path.join(dir, "media", "talk.mp4");
+    await exec("ffmpeg", [
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=blue:s=640x360:d=0.5:r=30,drawbox=x=0:y=0:w=320:h=360:color=red:t=fill",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:v",
+      "libx264",
+      src,
+    ]);
+    await writeFile(
+      path.join(dir, "reel.yaml"),
+      `
+assets:
+  talk:
+    src: media/talk.mp4
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 400
+        reframe:
+          follow: face:f1
+          padding: 1.4
+effects:
+  - kind: keep_faces
+    tracks: [face:f1]
+`,
+    );
+    await writeFile(
+      path.join(dir, ".clip", "index", "talk.faces.json"),
+      `${JSON.stringify({
+        assetId: "talk",
+        width: 640,
+        height: 360,
+        durationMs: 500,
+        tracks: [{ id: "f1", samples: [{ t: 0, x: 40, y: 40, w: 160, h: 200 }] }],
+      })}\n`,
+    );
+    let out = "";
+    let err = "";
+    const code = await run(["render", "--profile", "preview", "--json"], {
+      cwd: dir,
+      stdout: (chunk) => {
+        out += chunk;
+      },
+      stderr: (chunk) => {
+        err += chunk;
+      },
+    });
+    assert.equal(code, 0, `${out}\n${err}`);
+    const render = JSON.parse(out) as { output: string; width: number; height: number };
+    const center = await pixel(path.join(dir, render.output), Math.floor(render.width / 2), Math.floor(render.height / 2));
+    assert.ok(center[0] > 180 && center[2] < 80, `followed face should fill the frame with red, got ${center.join(",")}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("face detector returns no tracks for a blank frame", { timeout: 120_000 }, async () => {
+  const dir = await tempProject();
+  try {
+    await mkdir(path.join(dir, "media"));
+    const src = path.join(dir, "media", "talk.mp4");
+    await exec("ffmpeg", [
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=gray:s=160x160:d=0.4:r=10",
+      "-pix_fmt",
+      "yuv420p",
+      src,
+    ]);
+    const indexed = await buildFaceIndex({
+      id: "talk",
+      source: src,
+      projectDir: dir,
+      mtimeMs: 1,
+      size: 1,
+    });
+    assert.equal(indexed.tracks.length, 0);
+    assert.equal(indexed.width, 160);
+    assert.equal(indexed.height, 160);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function pixel(file: string, x: number, y: number): Promise<number[]> {
+  const { stdout } = await exec(
+    "ffmpeg",
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-i",
+      file,
+      "-vf",
+      `format=rgb24,crop=1:1:${x}:${y}`,
+      "-frames:v",
+      "1",
+      "-f",
+      "rawvideo",
+      "pipe:1",
+    ],
+    { encoding: "buffer", maxBuffer: 1024 * 1024 },
+  );
+  const bytes = stdout as unknown as Buffer;
+  return [bytes[0] ?? 0, bytes[1] ?? 0, bytes[2] ?? 0];
+}

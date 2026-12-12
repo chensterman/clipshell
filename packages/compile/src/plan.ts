@@ -1,5 +1,6 @@
 import path from "node:path";
-import { isVideoTrack, timelineDurationMs, type Project } from "@clipshell/schema";
+import { isVideoTrack, timelineDurationMs, type Clip, type Project } from "@clipshell/schema";
+import { blurRadius, facePolicy, followPlan, parseFaceRef, type FaceIndex, type FollowPlan } from "./faces.ts";
 import { resolveInside } from "./paths.ts";
 
 export type RenderProfile = "preview" | "final";
@@ -13,6 +14,8 @@ export type PlanInput = {
   outputPath: string;
   videoEncoder: VideoEncoder;
   assPath?: string;
+  faces?: Record<string, FaceIndex>;
+  maskPath?: string;
 };
 
 export type RenderPlan = {
@@ -49,7 +52,8 @@ function escapeFilterPath(file: string): string {
 
 /**
  * Lower a one-track timeline to an ffmpeg argv.
- * Landscape sources are center-cropped to the reel size. Face-follow crop comes later.
+ * Without a follow track the frame is center-cropped. A follow track pans a 9:16 window.
+ * Blur masks are a second input, composited after the cuts and under captions.
  */
 export function planRender(input: PlanInput): RenderPlan {
   const outputAbs = resolveInside(input.projectDir, input.outputPath);
@@ -99,12 +103,17 @@ export function planRender(input: PlanInput): RenderPlan {
     const slot = cursor.get(clip.asset) ?? 0;
     cursor.set(clip.asset, slot + 1);
     const videoSrc = count > 1 ? `[i${index}v${slot}]` : `[${index}:v]`;
+    const follow = followFor(clip, input.faces, { width, height });
     const videoChain = [
       `${videoSrc}trim=start=${seconds(clip.srcInMs)}:end=${seconds(clip.srcOutMs)}`,
       "setpts=PTS-STARTPTS",
       `fps=${input.project.fps}`,
-      `scale=${width}:${height}:force_original_aspect_ratio=increase`,
-      `crop=${width}:${height}`,
+      ...(follow
+        ? [
+            `crop=${follow.w}:${follow.h}:x='${escapeFilterPath(follow.xExpr)}':y='${escapeFilterPath(follow.yExpr)}'`,
+            `scale=${width}:${height}`,
+          ]
+        : [`scale=${width}:${height}:force_original_aspect_ratio=increase`, `crop=${width}:${height}`]),
       "setsar=1",
       "format=yuv420p",
     ];
@@ -142,8 +151,23 @@ export function planRender(input: PlanInput): RenderPlan {
   } else {
     filters.push(`${concatPads.join("")}concat=n=${clipCount}:v=1:a=0[v]`);
   }
-  const videoLabel = input.assPath ? "[vc]" : "[v]";
-  if (input.assPath) filters.push(`[v]ass=filename='${escapeFilterPath(input.assPath)}'[vc]`);
+  let videoLabel = "[v]";
+  if (input.maskPath) {
+    const radius = blurRadius(facePolicy(input.project).strength, height, input.project.size[1]);
+    const maskIndex = inputOrder.length;
+    filters.push(
+      `[v]split[vbase][vsoft]`,
+      `[vsoft]boxblur=lr=${radius}:lp=2:cr=${radius}:cp=2[vblur]`,
+      `[${maskIndex}:v]format=gray[vmask]`,
+      `[vblur][vmask]alphamerge[vfg]`,
+      `[vbase][vfg]overlay=format=auto[vb]`,
+    );
+    videoLabel = "[vb]";
+  }
+  if (input.assPath) {
+    filters.push(`${videoLabel}ass=filename='${escapeFilterPath(input.assPath)}'[vc]`);
+    videoLabel = "[vc]";
+  }
 
   const args = ["-y", "-hide_banner"];
   for (const assetId of inputOrder) {
@@ -152,6 +176,20 @@ export function planRender(input: PlanInput): RenderPlan {
     const abs = resolveInside(input.projectDir, src);
     if (!abs) throw new Error(`Asset escapes the project: ${assetId}`);
     args.push("-i", abs);
+  }
+  if (input.maskPath) {
+    args.push(
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "gray",
+      "-s",
+      `${width}x${height}`,
+      "-r",
+      String(input.project.fps),
+      "-i",
+      input.maskPath,
+    );
   }
   args.push("-filter_complex", filters.join(";"), "-map", videoLabel);
   if (anyAudio) args.push("-map", "[a]");
@@ -174,4 +212,23 @@ export function planRender(input: PlanInput): RenderPlan {
     height,
     outputPath: path.relative(input.projectDir, outputAbs),
   };
+}
+
+function followFor(clip: Clip, faces: Record<string, FaceIndex> | undefined, output: { width: number; height: number }): FollowPlan | undefined {
+  if (!clip.reframe) return undefined;
+  const index = faces?.[clip.asset];
+  if (!index) throw new Error(`No face index for ${clip.asset}.`);
+  const id = parseFaceRef(clip.reframe.follow);
+  const track = index.tracks.find((item) => item.id === id);
+  if (!track) throw new Error(`No face track ${clip.reframe.follow} on ${clip.asset}.`);
+  const plan = followPlan({
+    source: { width: index.width, height: index.height },
+    samples: track.samples,
+    srcInMs: clip.srcInMs,
+    srcOutMs: clip.srcOutMs,
+    output,
+    padding: clip.reframe.padding,
+  });
+  if (!plan) throw new Error(`${clip.reframe.follow} does not appear in ${clip.id}.`);
+  return plan;
 }

@@ -1,12 +1,20 @@
 import { parse as parseYaml, stringify } from "yaml";
 import { z } from "zod";
 
+const faceRefSchema = z.string().regex(/^face:[A-Za-z0-9_-]+$/);
+
+export const reframeSchema = z.object({
+  follow: faceRefSchema,
+  padding: z.number().positive().max(8).default(1.4),
+});
+
 export const clipSchema = z.object({
   id: z.string().min(1),
   asset: z.string().min(1),
   srcInMs: z.number().int().nonnegative(),
   srcOutMs: z.number().int().positive(),
   gapBeforeMs: z.number().int().nonnegative().default(0),
+  reframe: reframeSchema.optional(),
 });
 
 export const captionWordSchema = z.object({
@@ -35,6 +43,19 @@ export const captionTrackSchema = z.object({
 
 export const trackSchema = z.discriminatedUnion("kind", [videoTrackSchema, captionTrackSchema]);
 
+export const blurFacesEffectSchema = z.object({
+  kind: z.literal("blur_faces"),
+  tracks: z.array(faceRefSchema).min(1),
+  strength: z.number().int().min(1).max(40).default(24),
+});
+
+export const keepFacesEffectSchema = z.object({
+  kind: z.literal("keep_faces"),
+  tracks: z.array(faceRefSchema).min(1),
+});
+
+export const effectSchema = z.discriminatedUnion("kind", [blurFacesEffectSchema, keepFacesEffectSchema]);
+
 export const assetSchema = z.object({
   src: z.string().min(1),
 });
@@ -50,6 +71,7 @@ export const projectSchema = z
     maxMs: z.number().int().positive().optional(),
     assets: z.record(assetSchema),
     tracks: z.array(trackSchema).min(1),
+    effects: z.array(effectSchema).default([]),
   })
   .strict();
 
@@ -60,6 +82,8 @@ export type CaptionLine = z.infer<typeof captionLineSchema>;
 export type VideoTrack = z.infer<typeof videoTrackSchema>;
 export type CaptionTrack = z.infer<typeof captionTrackSchema>;
 export type Track = z.infer<typeof trackSchema>;
+export type Reframe = z.infer<typeof reframeSchema>;
+export type Effect = z.infer<typeof effectSchema>;
 
 export function isVideoTrack(track: Track): track is VideoTrack {
   return track.kind === "video";

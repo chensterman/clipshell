@@ -1,16 +1,18 @@
 import { access, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { resolveInside, silencesFromFfmpegLog, wordIndexSchema, wordsFromWhisperJson, type WordIndex } from "@clipshell/compile";
+import { faceIndexSchema, resolveInside, silencesFromFfmpegLog, wordIndexSchema, wordsFromWhisperJson, type FaceIndex, type WordIndex } from "@clipshell/compile";
 import type { Issue, Project } from "@clipshell/schema";
-import { runCapture } from "./media.ts";
+import { buildFaceIndex, faceIndexRel } from "./faces-media.ts";
+import { probeMedia, runCapture } from "./media.ts";
 
 export async function indexProject(
   project: Project,
   projectDir: string,
   options: { model?: string; force?: boolean },
-): Promise<{ indexes: WordIndex[]; issues: Issue[] }> {
-  const indexes: WordIndex[] = [];
+): Promise<{ words: WordIndex[]; faces: FaceIndex[]; issues: Issue[] }> {
+  const words: WordIndex[] = [];
+  const faces: FaceIndex[] = [];
   const issues: Issue[] = [];
   for (const [id, asset] of Object.entries(project.assets)) {
     const abs = resolveInside(projectDir, asset.src);
@@ -26,37 +28,67 @@ export async function indexProject(
       continue;
     }
     const indexPath = resolveInside(projectDir, wordIndexRel(id));
-    if (!indexPath) {
-      issues.push({ code: "output_escapes_project", assetId: id, message: "Cannot write the word index inside the project." });
+    const facesPath = resolveInside(projectDir, faceIndexRel(id));
+    if (!indexPath || !facesPath) {
+      issues.push({ code: "output_escapes_project", assetId: id, message: "Cannot write the index inside the project." });
       continue;
     }
     if (!options.force) {
       const cached = await readCached(indexPath, fileStat.mtimeMs, fileStat.size);
-      if (cached) {
-        indexes.push(cached);
+      if (cached) words.push(cached);
+    }
+    if (options.force || words.at(-1)?.assetId !== id) {
+      try {
+        words.push(
+          await transcribeAsset({
+            id,
+            source: abs,
+            indexPath,
+            projectDir,
+            mtimeMs: Math.round(fileStat.mtimeMs),
+            size: fileStat.size,
+            model: options.model,
+          }),
+        );
+      } catch (error) {
+        issues.push({
+          code: "index_failed",
+          assetId: id,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    if (!options.force) {
+      const cachedFaces = await readCachedFaces(facesPath, fileStat.mtimeMs, fileStat.size);
+      if (cachedFaces) {
+        faces.push(cachedFaces);
         continue;
       }
     }
     try {
-      const indexed = await transcribeAsset({
+      const probed = await probeMedia(abs);
+      if (!probed.hasVideo || probed.width == null || probed.height == null) {
+        throw new Error(`${id} has no video stream to scan for faces.`);
+      }
+      const indexed = await buildFaceIndex({
         id,
         source: abs,
-        indexPath,
         projectDir,
         mtimeMs: Math.round(fileStat.mtimeMs),
         size: fileStat.size,
-        model: options.model,
       });
-      indexes.push(indexed);
+      await writeFaceFile(facesPath, indexed);
+      faces.push(indexed);
     } catch (error) {
       issues.push({
-        code: "index_failed",
+        code: "face_index_failed",
         assetId: id,
         message: error instanceof Error ? error.message : String(error),
       });
     }
   }
-  return { indexes, issues };
+  return { words, faces, issues };
 }
 
 async function transcribeAsset(input: {
@@ -114,6 +146,21 @@ async function wavDuration(wav: string): Promise<number> {
   const seconds = Number(stdout.trim());
   if (!Number.isFinite(seconds)) throw new Error(`No duration for ${wav}`);
   return Math.round(seconds * 1000);
+}
+
+async function readCachedFaces(indexPath: string, mtimeMs: number, size: number): Promise<FaceIndex | undefined> {
+  try {
+    const parsed = faceIndexSchema.parse(JSON.parse(await readFile(indexPath, "utf8")));
+    if (parsed.sourceMtimeMs === Math.round(mtimeMs) && parsed.sourceSize === size) return parsed;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function writeFaceFile(indexPath: string, index: FaceIndex): Promise<void> {
+  await mkdir(path.dirname(indexPath), { recursive: true });
+  await writeFile(indexPath, `${JSON.stringify(index, null, 2)}\n`);
 }
 
 async function readCached(indexPath: string, mtimeMs: number, size: number): Promise<WordIndex | undefined> {

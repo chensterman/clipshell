@@ -71,6 +71,29 @@ tracks:
   assert.equal(fraction.ok, false);
 });
 
+test("parse keeps a follow target and a blur list", () => {
+  const result = parseProject(`
+${reel}
+        reframe:
+          follow: face:f1
+effects:
+  - kind: blur_faces
+    tracks: [face:f2]
+  - kind: keep_faces
+    tracks: [face:f1]
+`);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const story = result.project.tracks[0];
+  assert.equal(story?.kind, "video");
+  if (story?.kind === "video") {
+    assert.equal(story.clips[1]?.reframe?.follow, "face:f1");
+    assert.equal(story.clips[1]?.reframe?.padding, 1.4);
+  }
+  assert.equal(result.project.effects[0]?.kind, "blur_faces");
+  if (result.project.effects[0]?.kind === "blur_faces") assert.equal(result.project.effects[0].strength, 24);
+});
+
 test("parse reports invalid YAML", () => {
   const result = parseProject("tracks: [\n");
   assert.equal(result.ok, false);

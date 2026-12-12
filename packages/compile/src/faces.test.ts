@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseProject, type Project } from "@clipshell/schema";
+import { checkProject } from "./check.ts";
+import { followPlan, linkDetections, paintMask, type FaceIndex } from "./faces.ts";
+import { planRender } from "./plan.ts";
+
+function project(yaml: string): Project {
+  const parsed = parseProject(yaml);
+  if (!parsed.ok) throw new Error(parsed.issues.map((issue) => issue.message).join("\n"));
+  return parsed.project;
+}
+
+const faces: Record<string, FaceIndex> = {
+  talk: {
+    assetId: "talk",
+    width: 640,
+    height: 360,
+    durationMs: 2000,
+    tracks: [
+      {
+        id: "f1",
+        still: ".clip/faces/talk/f1.jpg",
+        samples: [
+          { t: 0, x: 40, y: 80, w: 120, h: 160 },
+          { t: 900, x: 48, y: 84, w: 120, h: 160 },
+        ],
+      },
+      {
+        id: "f2",
+        samples: [{ t: 0, x: 400, y: 40, w: 100, h: 120 }],
+      },
+    ],
+  },
+};
+
+test("overlapping boxes stay one track and a distant box starts another", () => {
+  const tracks = linkDetections([
+    { t: 0, boxes: [{ x: 0, y: 0, w: 100, h: 100 }] },
+    {
+      t: 200,
+      boxes: [
+        { x: 10, y: 10, w: 100, h: 100 },
+        { x: 400, y: 0, w: 80, h: 80 },
+      ],
+    },
+  ]);
+  assert.equal(tracks.length, 2);
+  assert.equal(tracks[0]?.samples.length, 2);
+  assert.equal(tracks[1]?.id, "f2");
+});
+
+test("follow crop sits on the face instead of the frame center", () => {
+  const plan = followPlan({
+    source: { width: 640, height: 360 },
+    samples: faces.talk!.tracks[0]!.samples,
+    srcInMs: 0,
+    srcOutMs: 1000,
+    output: { width: 1080, height: 1920 },
+    padding: 1.4,
+  });
+  assert.ok(plan);
+  assert.ok(plan.xExpr.length > 0);
+  assert.ok(plan.keys[0]!.x < 80);
+  assert.ok(plan.w < 640);
+});
+
+test("a listed blur paints the mask and an unlisted face does not", () => {
+  const mask = paintMask(20, 20, [{ x: 2, y: 2, w: 8, h: 8 }]);
+  assert.equal(mask[5 * 20 + 6], 255);
+  assert.equal(mask[0], 0);
+});
+
+test("check requires every visible face to be blurred or kept", () => {
+  const yaml = `
+assets:
+  talk:
+    src: media/talk.mp4
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 1000
+        reframe:
+          follow: face:f1
+effects:
+  - kind: blur_faces
+    tracks: [face:f2]
+`;
+  const open = checkProject(project(yaml), {
+    projectDir: "/tmp/reel",
+    facts: { talk: { exists: true, durationMs: 2000, hasVideo: true, hasAudio: false } },
+    faces,
+  });
+  assert.ok(open.some((issue) => issue.code === "face_unhandled" && issue.message.includes("face:f1")));
+
+  const closed = checkProject(
+    project(`
+${yaml}
+  - kind: keep_faces
+    tracks: [face:f1]
+`),
+    {
+      projectDir: "/tmp/reel",
+      facts: { talk: { exists: true, durationMs: 2000, hasVideo: true, hasAudio: false } },
+      faces,
+    },
+  );
+  assert.deepEqual(closed, []);
+});
+
+test("render plan follows a face and burns only the blurred track", () => {
+  const reel = project(`
+assets:
+  talk:
+    src: media/talk.mp4
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 1000
+        reframe:
+          follow: face:f1
+effects:
+  - kind: blur_faces
+    tracks: [face:f2]
+    strength: 20
+  - kind: keep_faces
+    tracks: [face:f1]
+`);
+  const plan = planRender({
+    project: reel,
+    projectDir: "/tmp/reel",
+    hasAudio: { talk: false },
+    profile: "preview",
+    outputPath: "renders/preview.mp4",
+    videoEncoder: "libx264",
+    faces,
+    maskPath: "/tmp/reel/.clip/work/blur-mask.raw",
+  });
+  const filter = plan.args[plan.args.indexOf("-filter_complex") + 1] ?? "";
+  assert.match(filter, /crop=\d+:\d+:x='/);
+  assert.match(filter, /boxblur=/);
+  assert.match(filter, /alphamerge/);
+  assert.ok(plan.args.includes("-f"));
+  assert.equal(plan.args.includes("rawvideo"), true);
+});

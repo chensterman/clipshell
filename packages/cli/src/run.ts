@@ -2,6 +2,7 @@ import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   checkProject,
+  facePolicy,
   planRender,
   renderAss,
   resolveInside,
@@ -10,6 +11,7 @@ import {
   withCaptions,
   wordIndexSchema,
   type AssetFacts,
+  type FaceIndex,
   type RenderProfile,
   type VideoEncoder,
   type WordIndex,
@@ -24,6 +26,7 @@ import {
   type Issue,
   type Project,
 } from "@clipshell/schema";
+import { faceIndexRel, readFaceFile, writeBlurMask } from "./faces-media.ts";
 import { indexProject, wordIndexRel } from "./index-media.ts";
 import { detectVideoEncoder, probeMedia, runFfmpeg } from "./media.ts";
 
@@ -54,8 +57,8 @@ clip tighten [reel.yaml] [--min-silence-ms 400] [--dry-run] [--json]
 clip captions [reel.yaml] [--dry-run] [--json]
 clip render [reel.yaml] [--profile preview|final] [--out renders/preview.mp4] [--dry-run] [--json]
 
-Check a reel, index words and silences, jump-cut long pauses, and burn karaoke captions.
-Wider sources are center-cropped. Face-follow reframing comes later.
+Check a reel, index words and faces, jump-cut pauses, and burn karaoke captions.
+Name face:f1 on a clip to follow it. Blur only the tracks listed under effects.
 `;
 
 export async function run(argv: string[], io: Io = {}): Promise<number> {
@@ -95,23 +98,34 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
       model: parsed.flags.model,
       force: parsed.flags.force,
     });
-    const summary = indexed.indexes
-      .map((item) => `${item.assetId}: ${item.words.length} words, ${item.silences.length} silences`)
+    const faceCounts = new Map(indexed.faces.map((item) => [item.assetId, item.tracks.length]));
+    const wordCounts = new Map(indexed.words.map((item) => [item.assetId, item]));
+    const ids = [...new Set([...wordCounts.keys(), ...faceCounts.keys()])];
+    const summary = ids
+      .map((id) => {
+        const words = wordCounts.get(id);
+        return `${id}: ${words?.words.length ?? 0} words, ${words?.silences.length ?? 0} silences, ${faceCounts.get(id) ?? 0} faces`;
+      })
       .join("\n");
     return emit(stdout, stderr, parsed.flags.json, {
       ok: indexed.issues.length === 0,
       summary: summary || "indexed",
-      indexes: indexed.indexes.map((item) => ({
+      indexes: indexed.words.map((item) => ({
         assetId: item.assetId,
         words: item.words.length,
         silences: item.silences.length,
+      })),
+      faces: indexed.faces.map((item) => ({
+        assetId: item.assetId,
+        tracks: item.tracks.map((track) => ({ id: `face:${track.id}`, still: track.still })),
       })),
       issues: indexed.issues,
     });
   }
 
   const { facts, issues: probeIssues } = await loadFacts(loaded.project, projectDir);
-  const issues = [...probeIssues, ...checkProject(loaded.project, { projectDir, facts })];
+  const { faces, issues: faceIssues } = await readFaceIndexes(loaded.project, projectDir);
+  const issues = [...probeIssues, ...faceIssues, ...checkProject(loaded.project, { projectDir, facts, faces })];
   const clipCount = videoTrack(loaded.project)?.clips.length ?? 0;
   const summary = {
     durationMs: timelineDurationMs(loaded.project),
@@ -165,6 +179,10 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
     Object.entries(facts).map(([id, fact]) => [id, fact.hasAudio === true]),
   );
   const assPath = await writeCaptions(loaded.project, projectDir, parsed.flags.dryRun);
+  const maskPath =
+    facePolicy(loaded.project).blur.size > 0
+      ? await writeBlurMask(loaded.project, projectDir, faces, parsed.flags.profile, parsed.flags.dryRun)
+      : undefined;
   let encoder: VideoEncoder = parsed.flags.profile === "final" ? await detectVideoEncoder() : "libx264";
   let plan = planRender({
     project: loaded.project,
@@ -174,6 +192,8 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
     outputPath,
     videoEncoder: encoder,
     assPath,
+    faces,
+    maskPath,
   });
 
   if (parsed.flags.dryRun) {
@@ -207,6 +227,8 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
       outputPath,
       videoEncoder: encoder,
       assPath,
+      faces,
+      maskPath,
     });
     stderr("VideoToolbox encode failed. Retrying with libx264.\n");
     try {
@@ -249,6 +271,35 @@ async function writeCaptions(project: Project, projectDir: string, dryRun: boole
     await writeFile(abs, renderAss(project));
   }
   return abs;
+}
+
+async function readFaceIndexes(
+  project: Project,
+  projectDir: string,
+): Promise<{ faces: Record<string, FaceIndex>; issues: Issue[] }> {
+  const story = project.tracks.find(isVideoTrack);
+  const faces: Record<string, FaceIndex> = {};
+  const issues: Issue[] = [];
+  for (const clip of story?.clips ?? []) {
+    if (faces[clip.asset]) continue;
+    const indexPath = resolveInside(projectDir, faceIndexRel(clip.asset));
+    if (!indexPath) continue;
+    try {
+      await access(indexPath);
+    } catch {
+      continue;
+    }
+    try {
+      faces[clip.asset] = await readFaceFile(indexPath);
+    } catch {
+      issues.push({
+        code: "face_index_invalid",
+        assetId: clip.asset,
+        message: `Face index for ${clip.asset} could not be read. Run clip index again.`,
+      });
+    }
+  }
+  return { faces, issues };
 }
 
 async function readIndexes(
@@ -319,6 +370,7 @@ function emit(
     return report.ok ? 0 : 1;
   }
   if (!report.ok) {
+    if (typeof report.summary === "string" && report.summary.length > 0) stderr(`${report.summary}\n`);
     const issues = report.issues ?? [];
     stderr(`${issues.length} ${issues.length === 1 ? "issue" : "issues"}\n`);
     for (const issue of issues) stderr(`  ${issue.code}  ${issue.message}\n`);

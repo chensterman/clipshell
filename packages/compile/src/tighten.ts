@@ -39,6 +39,7 @@ export function tightenProject(
         srcInMs: piece.t0,
         srcOutMs: piece.t1,
         gapBeforeMs: clips.length === 0 ? clip.gapBeforeMs : 0,
+        ...(clip.reframe ? { reframe: clip.reframe } : {}),
       });
     });
   }

@@ -1,6 +1,7 @@
 # Put a source video at media/talk.mp4, then from the repo root:
 #   pnpm clip check examples/demo/reel.yaml
 #   pnpm clip index examples/demo/reel.yaml
+#   # then name tracks, for example keep face:f1 and blur face:f2
 #   pnpm clip tighten examples/demo/reel.yaml
 #   pnpm clip captions examples/demo/reel.yaml
 #   pnpm clip render examples/demo/reel.yaml --profile preview
