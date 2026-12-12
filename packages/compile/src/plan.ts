@@ -1,5 +1,5 @@
 import path from "node:path";
-import { timelineDurationMs, type Project } from "@clipshell/schema";
+import { isVideoTrack, timelineDurationMs, type Project } from "@clipshell/schema";
 import { resolveInside } from "./paths.ts";
 
 export type RenderProfile = "preview" | "final";
@@ -12,6 +12,7 @@ export type PlanInput = {
   profile: RenderProfile;
   outputPath: string;
   videoEncoder: VideoEncoder;
+  assPath?: string;
 };
 
 export type RenderPlan = {
@@ -36,6 +37,16 @@ function seconds(ms: number): string {
   return (ms / 1000).toFixed(3);
 }
 
+function escapeFilterPath(file: string): string {
+  return file
+    .replaceAll("\\", "\\\\")
+    .replaceAll(":", "\\:")
+    .replaceAll("'", "\\'")
+    .replaceAll(",", "\\,")
+    .replaceAll("[", "\\[")
+    .replaceAll("]", "\\]");
+}
+
 /**
  * Lower a one-track timeline to an ffmpeg argv.
  * Landscape sources are center-cropped to the reel size. Face-follow crop comes later.
@@ -46,7 +57,7 @@ export function planRender(input: PlanInput): RenderPlan {
     throw new Error(`Output escapes the project: ${input.outputPath}`);
   }
 
-  const track = input.project.tracks[0];
+  const track = input.project.tracks.find(isVideoTrack);
   if (!track) throw new Error("Project has no video track.");
 
   const inputOrder: string[] = [];
@@ -131,6 +142,8 @@ export function planRender(input: PlanInput): RenderPlan {
   } else {
     filters.push(`${concatPads.join("")}concat=n=${clipCount}:v=1:a=0[v]`);
   }
+  const videoLabel = input.assPath ? "[vc]" : "[v]";
+  if (input.assPath) filters.push(`[v]ass=filename='${escapeFilterPath(input.assPath)}'[vc]`);
 
   const args = ["-y", "-hide_banner"];
   for (const assetId of inputOrder) {
@@ -140,7 +153,7 @@ export function planRender(input: PlanInput): RenderPlan {
     if (!abs) throw new Error(`Asset escapes the project: ${assetId}`);
     args.push("-i", abs);
   }
-  args.push("-filter_complex", filters.join(";"), "-map", "[v]");
+  args.push("-filter_complex", filters.join(";"), "-map", videoLabel);
   if (anyAudio) args.push("-map", "[a]");
   args.push("-r", String(input.project.fps));
 

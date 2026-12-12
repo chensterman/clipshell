@@ -29,11 +29,29 @@ test("parse fills reel defaults and keeps integer times", () => {
   assert.equal(result.project.version, 1);
   assert.equal(result.project.fps, 30);
   assert.deepEqual(result.project.size, [1080, 1920]);
-  assert.equal(result.project.tracks[0]?.clips[0]?.gapBeforeMs, 0);
+  const story = result.project.tracks[0];
+  assert.equal(story?.kind, "video");
+  if (story?.kind === "video") assert.equal(story.clips[0]?.gapBeforeMs, 0);
   assert.equal(timelineDurationMs(result.project), 2700);
 });
 
-test("parse rejects a caption track and a float timestamp", () => {
+test("parse keeps a karaoke track off the timeline duration", () => {
+  const result = parseProject(`
+${reel}
+  - id: captions
+    kind: caption
+    lines:
+      - id: l1
+        words:
+          - { t0: 0, t1: 400, w: hello }
+`);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.project.tracks[1]?.kind, "caption");
+  assert.equal(timelineDurationMs(result.project), 2700);
+});
+
+test("parse rejects a caption track shaped like video, and a float timestamp", () => {
   const captions = parseProject(`
 assets:
   talk:
@@ -48,8 +66,6 @@ tracks:
         srcOutMs: 1000
 `);
   assert.equal(captions.ok, false);
-  if (captions.ok) return;
-  assert.ok(captions.issues.some((issue) => issue.message.includes("kind")));
 
   const fraction = parseProject(reel.replace("srcOutMs: 1000", "srcOutMs: 1.5"));
   assert.equal(fraction.ok, false);

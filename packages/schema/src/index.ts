@@ -1,4 +1,4 @@
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify } from "yaml";
 import { z } from "zod";
 
 export const clipSchema = z.object({
@@ -9,11 +9,31 @@ export const clipSchema = z.object({
   gapBeforeMs: z.number().int().nonnegative().default(0),
 });
 
-export const trackSchema = z.object({
+export const captionWordSchema = z.object({
+  t0: z.number().int().nonnegative(),
+  t1: z.number().int().positive(),
+  w: z.string().min(1),
+});
+
+export const captionLineSchema = z.object({
+  id: z.string().min(1),
+  words: z.array(captionWordSchema).min(1),
+});
+
+export const videoTrackSchema = z.object({
   id: z.string().min(1),
   kind: z.literal("video"),
   clips: z.array(clipSchema).min(1),
 });
+
+export const captionTrackSchema = z.object({
+  id: z.string().min(1),
+  kind: z.literal("caption"),
+  style: z.literal("karaoke").default("karaoke"),
+  lines: z.array(captionLineSchema),
+});
+
+export const trackSchema = z.discriminatedUnion("kind", [videoTrackSchema, captionTrackSchema]);
 
 export const assetSchema = z.object({
   src: z.string().min(1),
@@ -35,7 +55,23 @@ export const projectSchema = z
 
 export type Project = z.infer<typeof projectSchema>;
 export type Clip = z.infer<typeof clipSchema>;
+export type CaptionWord = z.infer<typeof captionWordSchema>;
+export type CaptionLine = z.infer<typeof captionLineSchema>;
+export type VideoTrack = z.infer<typeof videoTrackSchema>;
+export type CaptionTrack = z.infer<typeof captionTrackSchema>;
 export type Track = z.infer<typeof trackSchema>;
+
+export function isVideoTrack(track: Track): track is VideoTrack {
+  return track.kind === "video";
+}
+
+export function isCaptionTrack(track: Track): track is CaptionTrack {
+  return track.kind === "caption";
+}
+
+export function videoTrack(project: Project): VideoTrack | undefined {
+  return project.tracks.find(isVideoTrack);
+}
 
 export type Issue = {
   code: string;
@@ -51,13 +87,15 @@ export function clipSpanMs(clip: Clip): number {
   return clip.srcOutMs - clip.srcInMs;
 }
 
-/** Story length, including gaps. One video track is a sequence, so this is a sum. */
+/** Story length, including gaps. Caption tracks sit on top and do not add time. */
 export function timelineDurationMs(project: Project): number {
-  return project.tracks.reduce(
-    (total, track) =>
-      total + track.clips.reduce((sum, clip) => sum + clip.gapBeforeMs + clipSpanMs(clip), 0),
-    0,
-  );
+  const story = videoTrack(project);
+  if (!story) return 0;
+  return story.clips.reduce((sum, clip) => sum + clip.gapBeforeMs + clipSpanMs(clip), 0);
+}
+
+export function writeProject(project: Project): string {
+  return stringify(project);
 }
 
 export function parseProject(text: string): ParseResult {

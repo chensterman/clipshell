@@ -1,4 +1,4 @@
-import { timelineDurationMs, type Issue, type Project } from "@clipshell/schema";
+import { isVideoTrack, timelineDurationMs, type Issue, type Project } from "@clipshell/schema";
 import { resolveInside } from "./paths.ts";
 
 export type AssetFacts = {
@@ -20,10 +20,17 @@ export function checkProject(
       message: `Size ${width}×${height} is not portrait. A reel is taller than it is wide.`,
     });
   }
-  if (project.tracks.length !== 1) {
+  const videoCount = project.tracks.filter(isVideoTrack).length;
+  if (videoCount !== 1) {
     issues.push({
       code: "track_count",
-      message: "This stage renders one video track.",
+      message: "A reel has one video track.",
+    });
+  }
+  if (project.tracks.filter((track) => track.kind === "caption").length > 1) {
+    issues.push({
+      code: "track_count",
+      message: "A reel has one caption track.",
     });
   }
 
@@ -40,6 +47,36 @@ export function checkProject(
       });
     }
     seenTracks.add(track.id);
+
+    if (track.kind === "caption") {
+      const durationMs = timelineDurationMs(project);
+      for (const line of track.lines) {
+        if (seenClips.has(line.id)) {
+          issues.push({
+            code: "duplicate_clip_id",
+            clipId: line.id,
+            message: `Duplicate clip id ${line.id}.`,
+          });
+        }
+        seenClips.add(line.id);
+        for (const word of line.words) {
+          if (word.t1 <= word.t0) {
+            issues.push({
+              code: "caption_range_empty",
+              clipId: line.id,
+              message: `${line.id} has a word that ends before it starts.`,
+            });
+          } else if (word.t1 > durationMs) {
+            issues.push({
+              code: "caption_out_of_range",
+              clipId: line.id,
+              message: `${line.id} ends at ${word.t1}ms, past the ${durationMs}ms timeline.`,
+            });
+          }
+        }
+      }
+      continue;
+    }
 
     for (const clip of track.clips) {
       if (seenClips.has(clip.id)) {

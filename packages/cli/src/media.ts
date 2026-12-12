@@ -48,6 +48,29 @@ export async function detectVideoEncoder(): Promise<VideoEncoder> {
   }
 }
 
+export function runCapture(bin: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const out: string[] = [];
+    const err: string[] = [];
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => out.push(chunk));
+    child.stderr.on("data", (chunk: string) => err.push(chunk));
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      reject(error.code === "ENOENT" ? new Error(`${bin} is not on PATH.`) : error);
+    });
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve({ stdout: out.join(""), stderr: err.join("") });
+        return;
+      }
+      const tail = err.join("").trim().split("\n").slice(-20).join("\n");
+      reject(new Error(tail || `${bin} exited ${code}`));
+    });
+  });
+}
+
 export function runFfmpeg(args: string[], onStderr?: (chunk: string) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });

@@ -1,15 +1,30 @@
-import { access, mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   checkProject,
   planRender,
+  renderAss,
   resolveInside,
   resolveOutput,
+  tightenProject,
+  withCaptions,
+  wordIndexSchema,
   type AssetFacts,
   type RenderProfile,
   type VideoEncoder,
+  type WordIndex,
 } from "@clipshell/compile";
-import { parseProject, timelineDurationMs, type Issue, type Project } from "@clipshell/schema";
+import {
+  isCaptionTrack,
+  isVideoTrack,
+  parseProject,
+  timelineDurationMs,
+  videoTrack,
+  writeProject,
+  type Issue,
+  type Project,
+} from "@clipshell/schema";
+import { indexProject, wordIndexRel } from "./index-media.ts";
 import { detectVideoEncoder, probeMedia, runFfmpeg } from "./media.ts";
 
 export type Io = {
@@ -18,23 +33,28 @@ export type Io = {
   stderr?: (chunk: string) => void;
 };
 
+type CommandName = "check" | "render" | "index" | "captions" | "tighten";
+
 type Flags = {
   json: boolean;
   dryRun: boolean;
+  force: boolean;
   profile: RenderProfile;
   out?: string;
   file?: string;
+  model?: string;
+  minSilenceMs?: number;
 };
 
-type CommandParse =
-  | { command: "check" | "render"; flags: Flags }
-  | { help: true }
-  | { error: string };
+type CommandParse = { command: CommandName; flags: Flags } | { help: true } | { error: string };
 
 const HELP = `clip check [reel.yaml] [--json]
+clip index [reel.yaml] [--model model.bin] [--force] [--json]
+clip tighten [reel.yaml] [--min-silence-ms 400] [--dry-run] [--json]
+clip captions [reel.yaml] [--dry-run] [--json]
 clip render [reel.yaml] [--profile preview|final] [--out renders/preview.mp4] [--dry-run] [--json]
 
-Check a reel timeline and render hard cuts to a vertical frame.
+Check a reel, index words and silences, jump-cut long pauses, and burn karaoke captions.
 Wider sources are center-cropped. Face-follow reframing comes later.
 `;
 
@@ -70,9 +90,29 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
   }
 
   const projectDir = path.dirname(file);
+  if (parsed.command === "index") {
+    const indexed = await indexProject(loaded.project, projectDir, {
+      model: parsed.flags.model,
+      force: parsed.flags.force,
+    });
+    const summary = indexed.indexes
+      .map((item) => `${item.assetId}: ${item.words.length} words, ${item.silences.length} silences`)
+      .join("\n");
+    return emit(stdout, stderr, parsed.flags.json, {
+      ok: indexed.issues.length === 0,
+      summary: summary || "indexed",
+      indexes: indexed.indexes.map((item) => ({
+        assetId: item.assetId,
+        words: item.words.length,
+        silences: item.silences.length,
+      })),
+      issues: indexed.issues,
+    });
+  }
+
   const { facts, issues: probeIssues } = await loadFacts(loaded.project, projectDir);
   const issues = [...probeIssues, ...checkProject(loaded.project, { projectDir, facts })];
-  const clipCount = loaded.project.tracks.reduce((sum, track) => sum + track.clips.length, 0);
+  const clipCount = videoTrack(loaded.project)?.clips.length ?? 0;
   const summary = {
     durationMs: timelineDurationMs(loaded.project),
     width: loaded.project.size[0],
@@ -80,6 +120,36 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
     clipCount,
     issues,
   };
+
+  if (parsed.command === "captions" || parsed.command === "tighten") {
+    if (issues.length > 0) return emit(stdout, stderr, parsed.flags.json, { ok: false, ...summary });
+    const loadedIndexes = await readIndexes(loaded.project, projectDir);
+    if ("issues" in loadedIndexes) return emit(stdout, stderr, parsed.flags.json, { ok: false, issues: loadedIndexes.issues });
+    const edited =
+      parsed.command === "tighten"
+        ? withCaptions(tightenProject(loaded.project, loadedIndexes.indexes, { minSilenceMs: parsed.flags.minSilenceMs }), loadedIndexes.indexes)
+        : withCaptions(loaded.project, loadedIndexes.indexes);
+    const story = videoTrack(edited);
+    if (!story || story.clips.length === 0) {
+      return emit(stdout, stderr, parsed.flags.json, {
+        ok: false,
+        issues: [{ code: "tight_empty", message: "Tighten removed every clip." }],
+      });
+    }
+    const editedIssues = checkProject(edited, { projectDir, facts });
+    if (editedIssues.length > 0) return emit(stdout, stderr, parsed.flags.json, { ok: false, issues: editedIssues });
+    const yaml = writeProject(edited);
+    const lineCount = edited.tracks.find(isCaptionTrack)?.lines.length ?? 0;
+    if (!parsed.flags.dryRun) await writeFile(file, yaml);
+    return emit(stdout, stderr, parsed.flags.json, {
+      ok: true,
+      summary: `${parsed.flags.dryRun ? "dry run" : "wrote"} ${path.basename(file)}  ${story.clips.length} clips  ${lineCount} caption lines`,
+      dryRun: parsed.flags.dryRun,
+      clips: story.clips.length,
+      captionLines: lineCount,
+      yaml: parsed.flags.dryRun ? yaml : undefined,
+    });
+  }
 
   if (parsed.command === "check" || issues.length > 0) {
     return emit(stdout, stderr, parsed.flags.json, { ok: issues.length === 0, ...summary });
@@ -94,6 +164,7 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
   const hasAudio = Object.fromEntries(
     Object.entries(facts).map(([id, fact]) => [id, fact.hasAudio === true]),
   );
+  const assPath = await writeCaptions(loaded.project, projectDir, parsed.flags.dryRun);
   let encoder: VideoEncoder = parsed.flags.profile === "final" ? await detectVideoEncoder() : "libx264";
   let plan = planRender({
     project: loaded.project,
@@ -102,6 +173,7 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
     profile: parsed.flags.profile,
     outputPath,
     videoEncoder: encoder,
+    assPath,
   });
 
   if (parsed.flags.dryRun) {
@@ -124,10 +196,7 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
     await runFfmpeg(plan.args, log);
   } catch (error) {
     if (encoder !== "h264_videotoolbox") {
-      return emit(stdout, stderr, parsed.flags.json, {
-        ok: false,
-        issues: [{ code: "render_failed", message: errorText(error) }],
-      });
+      return emit(stdout, stderr, parsed.flags.json, { ok: false, issues: [renderIssue(error, assPath)] });
     }
     encoder = "libx264";
     plan = planRender({
@@ -137,15 +206,13 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
       profile: parsed.flags.profile,
       outputPath,
       videoEncoder: encoder,
+      assPath,
     });
     stderr("VideoToolbox encode failed. Retrying with libx264.\n");
     try {
       await runFfmpeg(plan.args, log);
     } catch (fallback) {
-      return emit(stdout, stderr, parsed.flags.json, {
-        ok: false,
-        issues: [{ code: "render_failed", message: errorText(fallback) }],
-      });
+      return emit(stdout, stderr, parsed.flags.json, { ok: false, issues: [renderIssue(fallback, assPath)] });
     }
   }
 
@@ -158,6 +225,54 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
     profile: parsed.flags.profile,
     encoder,
   });
+}
+
+function renderIssue(error: unknown, assPath?: string): Issue {
+  const message = errorText(error);
+  if (assPath && message.includes("No such filter: 'ass'")) {
+    return {
+      code: "captions_unavailable",
+      message:
+        "This ffmpeg was built without libass, so karaoke cannot be burned in. The script is in .clip/captions.ass. Install an ffmpeg build with libass.",
+    };
+  }
+  return { code: "render_failed", message };
+}
+
+async function writeCaptions(project: Project, projectDir: string, dryRun: boolean): Promise<string | undefined> {
+  const captions = project.tracks.find(isCaptionTrack);
+  if (!captions || captions.lines.length === 0) return undefined;
+  const abs = resolveInside(projectDir, path.join(".clip", "captions.ass"));
+  if (!abs) throw new Error("Cannot write captions inside the project.");
+  if (!dryRun) {
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, renderAss(project));
+  }
+  return abs;
+}
+
+async function readIndexes(
+  project: Project,
+  projectDir: string,
+): Promise<{ indexes: Record<string, WordIndex> } | { issues: Issue[] }> {
+  const story = project.tracks.find(isVideoTrack);
+  const indexes: Record<string, WordIndex> = {};
+  const issues: Issue[] = [];
+  for (const clip of story?.clips ?? []) {
+    if (indexes[clip.asset]) continue;
+    const indexPath = resolveInside(projectDir, wordIndexRel(clip.asset));
+    if (!indexPath) {
+      issues.push({ code: "index_missing", assetId: clip.asset, message: `No word index for ${clip.asset}. Run clip index.` });
+      continue;
+    }
+    try {
+      indexes[clip.asset] = wordIndexSchema.parse(JSON.parse(await readFile(indexPath, "utf8")));
+    } catch {
+      issues.push({ code: "index_missing", assetId: clip.asset, message: `No word index for ${clip.asset}. Run clip index.` });
+    }
+  }
+  if (issues.length > 0) return { issues };
+  return { indexes };
 }
 
 async function loadFacts(
@@ -211,6 +326,11 @@ function emit(
   }
   const duration = typeof report.durationMs === "number" ? `${(report.durationMs / 1000).toFixed(1)}s` : "";
   const frame = `${report.width}×${report.height}`;
+  if (typeof report.summary === "string") {
+    stdout(`${report.summary}\n`);
+    if (report.dryRun === true && typeof report.yaml === "string") stdout(report.yaml);
+    return 0;
+  }
   if (report.dryRun === true) {
     const args = Array.isArray(report.args) ? report.args.map(String) : [];
     stdout(`dry run  ${duration}  ${frame}\nffmpeg ${shellJoin(args)}\n`);
@@ -226,14 +346,25 @@ function parseArgv(argv: string[]): CommandParse {
   if (argv.includes("--help") || argv.includes("-h")) return { help: true };
   if (argv.length === 0) return { error: "Missing command.\n" };
   const [command, ...rest] = argv;
-  if (command !== "check" && command !== "render") return { error: `Unknown command ${command}.\n` };
+  if (command !== "check" && command !== "render" && command !== "index" && command !== "captions" && command !== "tighten") {
+    return { error: `Unknown command ${command}.\n` };
+  }
 
-  const flags: Flags = { json: false, dryRun: false, profile: "preview" };
+  const flags: Flags = { json: false, dryRun: false, force: false, profile: "preview" };
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index] ?? "";
     if (arg === "--json") flags.json = true;
     else if (arg === "--dry-run") flags.dryRun = true;
-    else if (arg === "--profile") {
+    else if (arg === "--force") flags.force = true;
+    else if (arg === "--model") {
+      const value = rest[(index += 1)];
+      if (!value) return { error: "--model expects a path.\n" };
+      flags.model = value;
+    } else if (arg === "--min-silence-ms") {
+      const value = Number(rest[(index += 1)]);
+      if (!Number.isInteger(value) || value < 0) return { error: "--min-silence-ms expects a whole number of milliseconds.\n" };
+      flags.minSilenceMs = value;
+    } else if (arg === "--profile") {
       const value = rest[(index += 1)];
       if (value !== "preview" && value !== "final") return { error: "--profile expects preview or final.\n" };
       flags.profile = value;
