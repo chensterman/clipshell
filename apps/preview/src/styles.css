@@ -243,54 +243,88 @@ h2 {
   cursor: pointer;
 }
 
-.transport { display: flex; flex-direction: column; gap: 8px; }
-.ruler { position: relative; height: 46px; }
-.segment {
+.track {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 14px;
+  background: #1c1916;
+  border: 1px solid #2e2a26;
+  user-select: none;
+}
+.strip {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.track:focus-visible { outline: 1px solid #e7b089; outline-offset: 2px; }
+.lane { position: relative; }
+.lane.clips { height: 32px; }
+.lane.words { height: 26px; }
+.segment, .tick {
   position: absolute;
   top: 0;
-  height: 28px;
+  height: 100%;
   border: 0;
-  border-radius: 8px;
-  background: #2a2622;
-  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+}
+.segment {
+  border-radius: 8px;
+  background: #3a342e;
+  color: #f4efe6;
+  text-align: left;
   padding: 0 8px;
 }
+.segment:hover { background: #473f38; }
 .range {
   position: absolute;
   top: 0;
-  height: 28px;
-  background: rgba(231, 176, 137, 0.28);
+  height: 100%;
   border-radius: 8px;
+  background: rgba(231, 176, 137, 0.28);
   pointer-events: none;
 }
-.scrub {
-  position: absolute;
-  inset: 0 0 18px 0;
-  cursor: ew-resize;
+.tick {
+  border-radius: 6px;
+  background: #2a2622;
+  color: #cbbbaa;
+  font-size: 12px;
+  text-align: left;
+  padding: 0 6px;
+}
+.tick.on {
+  background: rgba(231, 176, 137, 0.2);
+  color: #ffe3c8;
 }
 .playhead {
   position: absolute;
   top: 0;
-  bottom: -18px;
+  bottom: 0;
   width: 2px;
+  margin-left: -1px;
   background: #e7b089;
-  transform: translateX(-1px);
+  pointer-events: none;
+  border-radius: 1px;
 }
-.words { position: relative; height: 28px; }
-.tick {
+.playhead::before {
+  content: "";
   position: absolute;
-  top: 0;
-  transform: translateX(-50%);
-  border: 0;
-  background: transparent;
-  color: #cbbbaa;
-  cursor: pointer;
-  font-size: 12px;
+  top: -2px;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -35%);
+  background: #e7b089;
+  border-radius: 3px;
 }
-.tick.on { color: #ffe3c8; }
 .empty { padding: 48px; }
 
 @media (max-width: 860px) {

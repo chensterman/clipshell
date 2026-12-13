@@ -13,6 +13,7 @@ export function App() {
   const sessionRef = useRef(session);
   const saveTimer = useRef(0);
   const hydrated = useRef(false);
+  const commitRef = useRef<(next: Session, immediate: boolean) => void>(() => {});
   sessionRef.current = session;
   playingRef.current = playing;
 
@@ -48,30 +49,64 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !model) return;
-    const onTime = () => {
-      if (!playingRef.current) return;
-      const clip = clipAt(model.clips, sessionRef.current.playheadMs);
-      if (!clip || sessionRef.current.playheadMs < clip.contentInMs) return;
-      const timeline = clip.contentInMs + video.currentTime * 1000 - clip.srcInMs;
-      if (timeline >= clip.timelineOutMs - 40) {
-        const next = model.clips.find((item) => item.timelineInMs >= clip.timelineOutMs - 1);
-        if (!next) {
-          video.pause();
-          setPlaying(false);
-          commit({ ...sessionRef.current, playheadMs: model.durationMs }, true);
-          return;
-        }
-        video.currentTime = next.srcInMs / 1000;
-        commit({ ...sessionRef.current, playheadMs: next.contentInMs }, true);
+    if (!playing || !model) return;
+    let raf = 0;
+    let lastNow = 0;
+    let lastSave = 0;
+    const tick = (now: number) => {
+      const delta = lastNow ? now - lastNow : 0;
+      lastNow = now;
+      const video = videoRef.current;
+      const current = sessionRef.current;
+      const clip = clipAt(model.clips, current.playheadMs);
+      if (!video || !clip) {
+        setPlaying(false);
+        commitRef.current({ ...current, playheadMs: model.durationMs }, true);
         return;
       }
-      commit({ ...sessionRef.current, playheadMs: Math.round(Math.max(clip.contentInMs, timeline)) }, false);
+      let nextMs = current.playheadMs;
+      if (current.playheadMs < clip.contentInMs) {
+        nextMs = Math.min(clip.contentInMs, Math.round(current.playheadMs + delta));
+        if (nextMs >= clip.contentInMs) {
+          video.currentTime = clip.srcInMs / 1000;
+          void video.play().catch(() => setPlaying(false));
+        }
+      } else if (!video.paused) {
+        const timeline = clip.contentInMs + video.currentTime * 1000 - clip.srcInMs;
+        if (timeline >= clip.timelineOutMs - 40) {
+          const next = model.clips.find((item) => item.timelineInMs >= clip.timelineOutMs - 1);
+          if (!next) {
+            video.pause();
+            setPlaying(false);
+            commitRef.current({ ...current, playheadMs: model.durationMs }, true);
+            return;
+          }
+          if (next.contentInMs <= clip.timelineOutMs + 1) {
+            video.currentTime = next.srcInMs / 1000;
+            nextMs = next.contentInMs;
+          } else {
+            video.pause();
+            nextMs = clip.timelineOutMs;
+          }
+        } else {
+          nextMs = Math.round(Math.max(clip.contentInMs, Math.min(clip.timelineOutMs, timeline)));
+        }
+      }
+      if (nextMs !== current.playheadMs) {
+        const next = { ...current, playheadMs: nextMs };
+        if (now - lastSave > 200) {
+          lastSave = now;
+          commitRef.current(next, true);
+        } else {
+          setSession(next);
+          sessionRef.current = next;
+        }
+      }
+      raf = requestAnimationFrame(tick);
     };
-    video.addEventListener("timeupdate", onTime);
-    return () => video.removeEventListener("timeupdate", onTime);
-  }, [model]);
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, model]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -96,6 +131,7 @@ export function App() {
     if (immediate) send();
     else saveTimer.current = window.setTimeout(send, 150);
   }
+  commitRef.current = commit;
 
   async function toggle() {
     const video = videoRef.current;
@@ -103,11 +139,25 @@ export function App() {
     if (playing) {
       video?.pause();
       setPlaying(false);
+      commit(sessionRef.current, true);
       return;
     }
-    const clip = clipAt(model.clips, session.playheadMs);
-    if (video && clip && session.playheadMs >= clip.contentInMs) {
-      video.currentTime = (clip.srcInMs + session.playheadMs - clip.contentInMs) / 1000;
+    const atEnd = session.playheadMs >= model.durationMs - 40;
+    const playheadMs = atEnd ? 0 : session.playheadMs;
+    if (atEnd) commit({ ...session, playheadMs: 0 }, true);
+    const clip = clipAt(model.clips, playheadMs);
+    if (video && clip && playheadMs >= clip.contentInMs) {
+      const target = (clip.srcInMs + playheadMs - clip.contentInMs) / 1000;
+      if (Math.abs(video.currentTime - target) > 0.05) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            video.removeEventListener("seeked", done);
+            resolve();
+          };
+          video.addEventListener("seeked", done);
+          video.currentTime = target;
+        });
+      }
       try {
         await video.play();
       } catch {
