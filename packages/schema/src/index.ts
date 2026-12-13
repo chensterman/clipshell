@@ -60,20 +60,36 @@ export const assetSchema = z.object({
   src: z.string().min(1),
 });
 
+export const framePresets = {
+  reel: [1080, 1920],
+  portrait: [1080, 1350],
+  square: [1080, 1080],
+  landscape: [1920, 1080],
+} as const;
+
+export const framePresetSchema = z.enum(["reel", "portrait", "square", "landscape"]);
+
+const sizeSchema = z.tuple([z.number().int().positive(), z.number().int().positive()]);
+
 export const projectSchema = z
   .object({
     version: z.literal(1).default(1),
-    preset: z.literal("reel").default("reel"),
+    preset: framePresetSchema.default("reel"),
     fps: z.number().int().positive().default(30),
-    size: z
-      .tuple([z.number().int().positive(), z.number().int().positive()])
-      .default([1080, 1920]),
+    size: sizeSchema.optional(),
     maxMs: z.number().int().positive().optional(),
     assets: z.record(assetSchema),
     tracks: z.array(trackSchema).min(1),
     effects: z.array(effectSchema).default([]),
   })
-  .strict();
+  .strict()
+  .transform((project) => {
+    const presetSize = framePresets[project.preset];
+    return {
+      ...project,
+      size: project.size ?? [presetSize[0], presetSize[1]],
+    };
+  });
 
 export type Project = z.infer<typeof projectSchema>;
 export type Clip = z.infer<typeof clipSchema>;

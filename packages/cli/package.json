@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@clipshell/compile": "workspace:*",
-    "@clipshell/schema": "workspace:*"
+    "@clipshell/schema": "workspace:*",
+    "zod": "^3.24.1"
   }
 }

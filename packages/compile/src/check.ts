@@ -14,13 +14,6 @@ export function checkProject(
   opts: { projectDir: string; facts: Record<string, AssetFacts>; faces?: Record<string, FaceIndex> },
 ): Issue[] {
   const issues: Issue[] = [];
-  const [width, height] = project.size;
-  if (height <= width) {
-    issues.push({
-      code: "not_portrait",
-      message: `Size ${width}×${height} is not portrait. A reel is taller than it is wide.`,
-    });
-  }
   const videoCount = project.tracks.filter(isVideoTrack).length;
   if (videoCount !== 1) {
     issues.push({

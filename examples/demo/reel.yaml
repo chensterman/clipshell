@@ -5,6 +5,7 @@
 #   pnpm clip tighten examples/demo/reel.yaml
 #   pnpm clip captions examples/demo/reel.yaml
 #   pnpm clip render examples/demo/reel.yaml --profile preview
+#   pnpm clip preview examples/demo/reel.yaml
 preset: reel
 fps: 30
 size: [1080, 1920]

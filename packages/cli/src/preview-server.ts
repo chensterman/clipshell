@@ -1,0 +1,394 @@
+import { createReadStream, watch, type FSWatcher } from "node:fs";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { probeMedia } from "./media.ts";
+import { buildPreviewModel, type PreviewModel } from "./preview-model.ts";
+import { faceIndexRel, readFaceFile } from "./faces-media.ts";
+import { resolveInside, type AssetFacts, type FaceIndex } from "@clipshell/compile";
+import { parseProject, type Project } from "@clipshell/schema";
+import { z } from "zod";
+
+const sessionSchema = z.object({
+  playheadMs: z.number().int().nonnegative(),
+  selection: z
+    .object({
+      kind: z.enum(["range", "word", "face"]),
+      t0: z.number().int().nonnegative().optional(),
+      t1: z.number().int().nonnegative().optional(),
+      clipId: z.string().optional(),
+      lineId: z.string().optional(),
+      word: z.string().optional(),
+      face: z.string().optional(),
+      assetId: z.string().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+export type PreviewSession = z.infer<typeof sessionSchema>;
+
+type Io = {
+  file: string;
+  projectDir: string;
+  stdout: (chunk: string) => void;
+  stderr: (chunk: string) => void;
+};
+
+export async function startPreview(io: Io): Promise<number> {
+  const clients = new Set<http.ServerResponse>();
+  const server = http.createServer((req, res) => {
+    void handle(io, clients, req, res).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!res.headersSent) sendJson(res, 500, { ok: false, message });
+      else res.end();
+    });
+  });
+  const apiPort = await listen(server);
+  const api = `http://127.0.0.1:${apiPort}`;
+  const uiPort = await firstFreePort(5174);
+  const previewDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/preview");
+  const viteBin = path.join(previewDir, "node_modules", ".bin", "vite");
+  let vite: ChildProcess;
+  try {
+    await stat(viteBin);
+  } catch {
+    io.stderr("The preview app is not installed. From the repo root, run pnpm install.\n");
+    server.close();
+    return 1;
+  }
+  vite = spawn(viteBin, ["--host", "127.0.0.1", "--port", String(uiPort), "--strictPort"], {
+    cwd: previewDir,
+    env: { ...process.env, CLIP_PREVIEW_API: api, CLIP_PREVIEW_PORT: String(uiPort) },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  vite.stderr?.on("data", (chunk: Buffer) => {
+    const text = chunk.toString();
+    if (text.toLowerCase().includes("error")) io.stderr(text);
+  });
+
+  const stopWatch = watchProject(io.file, io.projectDir, () => {
+    for (const client of clients) client.write("event: project\ndata: refresh\n\n");
+  });
+
+  const ui = `http://127.0.0.1:${uiPort}`;
+  const ready = await waitForHttp(ui, 20000);
+  if (!ready) {
+    io.stderr("The preview page did not start.\n");
+    await shutdown(server, vite, stopWatch);
+    return 1;
+  }
+  io.stdout(`preview  ${ui}\nsession  .clip/session.json\n`);
+
+  await new Promise<void>((resolve) => {
+    const stop = () => resolve();
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    vite.once("exit", stop);
+  });
+  await shutdown(server, vite, stopWatch);
+  return 0;
+}
+
+async function handle(
+  io: Io,
+  clients: Set<http.ServerResponse>,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (req.method === "GET" && url.pathname === "/api/project") {
+    const model = await loadModel(io);
+    sendJson(res, model ? 200 : 500, model ?? { ok: false, message: "Could not read the reel." });
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/session") {
+    sendJson(res, 200, await readSession(io.projectDir));
+    return;
+  }
+  if (req.method === "PUT" && url.pathname === "/api/session") {
+    const body = await readBody(req);
+    const parsed = sessionSchema.safeParse(JSON.parse(body));
+    if (!parsed.success) {
+      sendJson(res, 400, { ok: false, message: "Session did not match the expected shape." });
+      return;
+    }
+    await writeSession(io.projectDir, parsed.data);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/events") {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    res.write(": ok\n\n");
+    clients.add(res);
+    req.on("close", () => clients.delete(res));
+    return;
+  }
+  if (req.method === "GET" && url.pathname.startsWith("/media/")) {
+    const assetId = segment(url.pathname.slice("/media/".length));
+    const project = await loadProject(io.file);
+    const src = assetId ? project?.assets[assetId]?.src : undefined;
+    const abs = src ? resolveInside(io.projectDir, src) : null;
+    if (!abs) {
+      sendJson(res, 404, { ok: false, message: "Missing media." });
+      return;
+    }
+    await serveFile(req, res, abs);
+    return;
+  }
+  if (req.method === "GET" && url.pathname.startsWith("/stills/")) {
+    const [assetId, trackId] = url.pathname.slice("/stills/".length).split("/").map(segment);
+    const abs = await stillPath(io, assetId, trackId);
+    if (!abs) {
+      sendJson(res, 404, { ok: false, message: "Missing still." });
+      return;
+    }
+    await serveFile(req, res, abs);
+    return;
+  }
+  sendJson(res, 404, { ok: false, message: "Not found." });
+}
+
+async function loadModel(io: Io): Promise<PreviewModel | null> {
+  const project = await loadProject(io.file);
+  if (!project) return null;
+  const faces = await loadFaces(project, io.projectDir);
+  const sources: Record<string, { width: number; height: number }> = {};
+  const facts: Record<string, AssetFacts> = {};
+  for (const [id, asset] of Object.entries(project.assets)) {
+    const abs = resolveInside(io.projectDir, asset.src);
+    if (!abs) {
+      facts[id] = { exists: false };
+      continue;
+    }
+    try {
+      const probe = await probeMedia(abs);
+      facts[id] = { exists: true, ...probe };
+      if (probe.width && probe.height) sources[id] = { width: probe.width, height: probe.height };
+    } catch {
+      facts[id] = { exists: true, hasVideo: false };
+    }
+  }
+  return buildPreviewModel({
+    file: path.basename(io.file),
+    project,
+    projectDir: io.projectDir,
+    faces,
+    sources,
+    facts,
+  });
+}
+
+async function loadProject(file: string): Promise<Project | null> {
+  try {
+    const parsed = parseProject(await readFile(file, "utf8"));
+    return parsed.ok ? parsed.project : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadFaces(project: Project, projectDir: string): Promise<Record<string, FaceIndex>> {
+  const story = project.tracks.find((track) => track.kind === "video");
+  const faces: Record<string, FaceIndex> = {};
+  if (!story || story.kind !== "video") return faces;
+  for (const clip of story.clips) {
+    if (faces[clip.asset]) continue;
+    const indexPath = resolveInside(projectDir, faceIndexRel(clip.asset));
+    if (!indexPath) continue;
+    try {
+      faces[clip.asset] = await readFaceFile(indexPath);
+    } catch {
+      // A missing index just leaves the face rail empty.
+    }
+  }
+  return faces;
+}
+
+async function stillPath(io: Io, assetId: string | null, trackId: string | null): Promise<string | null> {
+  if (!assetId || !trackId) return null;
+  const project = await loadProject(io.file);
+  if (!project) return null;
+  const indexPath = resolveInside(io.projectDir, faceIndexRel(assetId));
+  if (!indexPath) return null;
+  try {
+    const index = await readFaceFile(indexPath);
+    const track = index.tracks.find((item) => item.id === trackId);
+    if (!track?.still) return null;
+    return resolveInside(io.projectDir, track.still);
+  } catch {
+    return null;
+  }
+}
+
+async function readSession(projectDir: string): Promise<PreviewSession> {
+  try {
+    const parsed = sessionSchema.parse(JSON.parse(await readFile(path.join(projectDir, ".clip", "session.json"), "utf8")));
+    return parsed;
+  } catch {
+    return { playheadMs: 0, selection: null };
+  }
+}
+
+async function writeSession(projectDir: string, session: PreviewSession): Promise<void> {
+  const dir = path.join(projectDir, ".clip");
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, "session.json"), `${JSON.stringify(session, null, 2)}\n`);
+}
+
+async function serveFile(req: http.IncomingMessage, res: http.ServerResponse, abs: string): Promise<void> {
+  const info = await stat(abs);
+  const type = contentType(abs);
+  const range = req.headers.range;
+  if (range) {
+    const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+    if (!match) {
+      res.writeHead(416, { "Content-Range": `bytes */${info.size}` });
+      res.end();
+      return;
+    }
+    const start = Number(match[1]);
+    const end = match[2] ? Number(match[2]) : info.size - 1;
+    if (start >= info.size || end < start) {
+      res.writeHead(416, { "Content-Range": `bytes */${info.size}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, {
+      "Content-Type": type,
+      "Content-Length": end - start + 1,
+      "Content-Range": `bytes ${start}-${end}/${info.size}`,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "no-cache",
+    });
+    createReadStream(abs, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, {
+    "Content-Type": type,
+    "Content-Length": info.size,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "no-cache",
+  });
+  createReadStream(abs).pipe(res);
+}
+
+function contentType(file: string): string {
+  const ext = path.extname(file).toLowerCase();
+  if (ext === ".mp4") return "video/mp4";
+  if (ext === ".webm") return "video/webm";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".png") return "image/png";
+  return "application/octet-stream";
+}
+
+function segment(value: string | undefined): string | null {
+  if (!value) return null;
+  let decoded = value;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes("/") || decoded.includes("\\") || decoded.includes("..")) return null;
+  return decoded;
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload), "Cache-Control": "no-cache" });
+  res.end(payload);
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 1_000_000) {
+        reject(new Error("Session body is too large."));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function watchProject(file: string, projectDir: string, onChange: () => void): () => void {
+  const watchers: FSWatcher[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  const fire = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(onChange, 80);
+  };
+  for (const target of [file, path.join(projectDir, ".clip", "index")]) {
+    try {
+      watchers.push(watch(target, fire));
+    } catch {
+      // The index folder appears after the first clip index.
+    }
+  }
+  return () => {
+    if (timer) clearTimeout(timer);
+    for (const item of watchers) item.close();
+  };
+}
+
+function listen(server: http.Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address && typeof address === "object") resolve(address.port);
+      else reject(new Error("Preview API did not bind a port."));
+    });
+  });
+}
+
+function firstFreePort(start: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = http.createServer();
+    probe.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE" && start < 5300) {
+        resolve(firstFreePort(start + 1));
+        return;
+      }
+      reject(error);
+    });
+    probe.listen(start, "127.0.0.1", () => {
+      const address = probe.address();
+      const port = address && typeof address === "object" ? address.port : start;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForHttp(url: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url);
+      if (response.ok || response.status === 404) return true;
+    } catch {
+      // Vite is still booting.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return false;
+}
+
+async function shutdown(server: http.Server, vite: ChildProcess, stopWatch: () => void): Promise<void> {
+  stopWatch();
+  if (!vite.killed) vite.kill("SIGTERM");
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}

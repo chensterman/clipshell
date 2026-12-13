@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { FaceIndex } from "@clipshell/compile";
+import { parseProject } from "@clipshell/schema";
+import { buildPreviewModel } from "./preview-model.ts";
+
+const yaml = `
+assets:
+  talk:
+    src: media/talk.mp4
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 1000
+        reframe:
+          follow: face:f1
+      - id: c2
+        asset: talk
+        srcInMs: 2000
+        srcOutMs: 3000
+        gapBeforeMs: 200
+  - id: captions
+    kind: caption
+    lines:
+      - id: l1
+        words:
+          - { t0: 100, t1: 500, w: hello }
+effects:
+  - kind: blur_faces
+    tracks: [face:f2]
+  - kind: keep_faces
+    tracks: [face:f1]
+`;
+
+const faces: Record<string, FaceIndex> = {
+  talk: {
+    assetId: "talk",
+    width: 1920,
+    height: 1080,
+    durationMs: 4000,
+    tracks: [
+      { id: "f1", still: ".clip/faces/talk/f1.jpg", samples: [{ t: 100, x: 1200, y: 200, w: 300, h: 400 }] },
+      { id: "f2", samples: [{ t: 100, x: 200, y: 200, w: 280, h: 360 }] },
+    ],
+  },
+};
+
+test("preview model places clips, captions, and face roles on one timeline", () => {
+  const parsed = parseProject(yaml);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const model = buildPreviewModel({
+    file: "reel.yaml",
+    project: parsed.project,
+    projectDir: "/tmp/reel",
+    faces,
+    sources: { talk: { width: 1920, height: 1080 } },
+    facts: { talk: { exists: true, durationMs: 4000, hasVideo: true, hasAudio: false } },
+  });
+  assert.equal(model.durationMs, 2200);
+  assert.equal(model.clips[0]?.contentInMs, 0);
+  assert.equal(model.clips[1]?.timelineInMs, 1000);
+  assert.equal(model.clips[1]?.contentInMs, 1200);
+  assert.equal(model.lines[0]?.words[0]?.w, "hello");
+  assert.equal(model.faces.find((face) => face.id === "face:f1")?.role, "keep");
+  assert.equal(model.faces.find((face) => face.id === "face:f1")?.following, true);
+  assert.equal(model.faces.find((face) => face.id === "face:f2")?.role, "blur");
+  assert.ok(model.clips[0]?.crop && model.clips[0].crop.w < 1920);
+  assert.deepEqual(
+    model.issues.map((issue) => issue.code),
+    [],
+  );
+});

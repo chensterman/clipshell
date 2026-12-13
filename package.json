@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "clip": "tsx packages/cli/src/main.ts",
-    "test": "tsx --test packages/schema/src/schema.test.ts packages/compile/src/compile.test.ts packages/compile/src/captions.test.ts packages/compile/src/faces.test.ts packages/cli/src/render.test.ts",
+    "test": "tsx --test packages/schema/src/schema.test.ts packages/compile/src/compile.test.ts packages/compile/src/captions.test.ts packages/compile/src/faces.test.ts packages/cli/src/preview.test.ts packages/cli/src/render.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

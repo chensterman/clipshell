@@ -29,10 +29,21 @@ test("parse fills reel defaults and keeps integer times", () => {
   assert.equal(result.project.version, 1);
   assert.equal(result.project.fps, 30);
   assert.deepEqual(result.project.size, [1080, 1920]);
+  assert.equal(result.project.preset, "reel");
   const story = result.project.tracks[0];
   assert.equal(story?.kind, "video");
   if (story?.kind === "video") assert.equal(story.clips[0]?.gapBeforeMs, 0);
   assert.equal(timelineDurationMs(result.project), 2700);
+});
+
+test("a preset picks the frame, and size overrides it", () => {
+  const square = parseProject(reel.replace("preset: reel", "preset: square"));
+  const wide = parseProject(reel.replace("preset: reel", "preset: landscape\nsize: [1280, 720]"));
+  assert.equal(square.ok, true);
+  assert.equal(wide.ok, true);
+  if (!square.ok || !wide.ok) return;
+  assert.deepEqual(square.project.size, [1080, 1080]);
+  assert.deepEqual(wide.project.size, [1280, 720]);
 });
 
 test("parse keeps a karaoke track off the timeline duration", () => {

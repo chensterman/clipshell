@@ -28,6 +28,7 @@ import {
 } from "@clipshell/schema";
 import { faceIndexRel, readFaceFile, writeBlurMask } from "./faces-media.ts";
 import { indexProject, wordIndexRel } from "./index-media.ts";
+import { startPreview } from "./preview-server.ts";
 import { detectVideoEncoder, probeMedia, runFfmpeg } from "./media.ts";
 
 export type Io = {
@@ -36,7 +37,7 @@ export type Io = {
   stderr?: (chunk: string) => void;
 };
 
-type CommandName = "check" | "render" | "index" | "captions" | "tighten";
+type CommandName = "check" | "render" | "index" | "captions" | "tighten" | "preview";
 
 type Flags = {
   json: boolean;
@@ -56,9 +57,12 @@ clip index [reel.yaml] [--model model.bin] [--force] [--json]
 clip tighten [reel.yaml] [--min-silence-ms 400] [--dry-run] [--json]
 clip captions [reel.yaml] [--dry-run] [--json]
 clip render [reel.yaml] [--profile preview|final] [--out renders/preview.mp4] [--dry-run] [--json]
+clip preview [reel.yaml]
 
-Check a reel, index words and faces, jump-cut pauses, and burn karaoke captions.
+Check a project, index words and faces, jump-cut pauses, and burn karaoke captions.
 Name face:f1 on a clip to follow it. Blur only the tracks listed under effects.
+preset sets the frame: reel 1080x1920, portrait 1080x1350, square 1080x1080, landscape 1920x1080.
+size: [width, height] overrides that.
 `;
 
 export async function run(argv: string[], io: Io = {}): Promise<number> {
@@ -93,6 +97,9 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
   }
 
   const projectDir = path.dirname(file);
+  if (parsed.command === "preview") {
+    return startPreview({ file, projectDir, stdout, stderr });
+  }
   if (parsed.command === "index") {
     const indexed = await indexProject(loaded.project, projectDir, {
       model: parsed.flags.model,
@@ -398,7 +405,7 @@ function parseArgv(argv: string[]): CommandParse {
   if (argv.includes("--help") || argv.includes("-h")) return { help: true };
   if (argv.length === 0) return { error: "Missing command.\n" };
   const [command, ...rest] = argv;
-  if (command !== "check" && command !== "render" && command !== "index" && command !== "captions" && command !== "tighten") {
+  if (command !== "check" && command !== "render" && command !== "index" && command !== "captions" && command !== "tighten" && command !== "preview") {
     return { error: `Unknown command ${command}.\n` };
   }
 

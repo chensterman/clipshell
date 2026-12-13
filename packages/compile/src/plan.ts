@@ -52,7 +52,7 @@ function escapeFilterPath(file: string): string {
 
 /**
  * Lower a one-track timeline to an ffmpeg argv.
- * Without a follow track the frame is center-cropped. A follow track pans a 9:16 window.
+ * Without a follow track the frame is center-cropped. A follow track pans a window of the project size.
  * Blur masks are a second input, composited after the cuts and under captions.
  */
 export function planRender(input: PlanInput): RenderPlan {

@@ -1,0 +1,87 @@
+export type PreviewCrop = {
+  w: number;
+  h: number;
+  keys: { tMs: number; x: number; y: number }[];
+};
+
+export type PreviewClip = {
+  id: string;
+  asset: string;
+  timelineInMs: number;
+  contentInMs: number;
+  timelineOutMs: number;
+  srcInMs: number;
+  srcOutMs: number;
+  mediaUrl: string;
+  sourceWidth: number;
+  sourceHeight: number;
+  crop: PreviewCrop | null;
+};
+
+export type PreviewFace = {
+  id: string;
+  assetId: string;
+  stillUrl: string | null;
+  role: "blur" | "keep" | "open";
+  following: boolean;
+  samples: { t: number; x: number; y: number; w: number; h: number }[];
+};
+
+export type PreviewLine = {
+  id: string;
+  t0: number;
+  t1: number;
+  words: { t0: number; t1: number; w: string }[];
+};
+
+export type PreviewModel = {
+  file: string;
+  durationMs: number;
+  fps: number;
+  size: [number, number];
+  issues: { code: string; message: string }[];
+  clips: PreviewClip[];
+  lines: PreviewLine[];
+  faces: PreviewFace[];
+};
+
+export type Selection = {
+  kind: "range" | "word" | "face";
+  t0?: number;
+  t1?: number;
+  clipId?: string;
+  lineId?: string;
+  word?: string;
+  face?: string;
+  assetId?: string;
+};
+
+export type Session = {
+  playheadMs: number;
+  selection?: Selection | null;
+};
+
+export function clock(ms: number): string {
+  const clamped = Math.max(0, Math.round(ms));
+  const minutes = Math.floor(clamped / 60000);
+  const seconds = Math.floor((clamped % 60000) / 1000);
+  const tenths = Math.floor((clamped % 1000) / 100);
+  return `${minutes}:${String(seconds).padStart(2, "0")}.${tenths}`;
+}
+
+export function clipAt(clips: PreviewClip[], ms: number): PreviewClip | undefined {
+  return clips.find((clip) => ms >= clip.timelineInMs && ms < clip.timelineOutMs) ?? clips[clips.length - 1];
+}
+
+export function cropAt(clip: PreviewClip, playheadMs: number): { x: number; y: number; w: number; h: number } | null {
+  const crop = clip.crop;
+  const first = crop?.keys[0];
+  if (!crop || !first) return null;
+  const local = playheadMs - clip.contentInMs;
+  let chosen = first;
+  for (const key of crop.keys) {
+    if (key.tMs <= local) chosen = key;
+    else break;
+  }
+  return { x: chosen.x, y: chosen.y, w: crop.w, h: crop.h };
+}

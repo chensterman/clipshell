@@ -46,9 +46,16 @@ test("check accepts an in-range portrait reel", () => {
   assert.deepEqual(issues, []);
 });
 
-test("check reports a bad frame, a duplicate id, an escaped path, and a blown budget", () => {
+test("check accepts square, portrait, and landscape frames", () => {
+  const facts = { talk: { exists: true, durationMs: 4000, hasVideo: true, hasAudio: true } };
+  for (const header of ["preset: square", "preset: portrait", "preset: landscape", "size: [1280, 720]"]) {
+    const frame = project(`${header}\n${base}`);
+    assert.deepEqual(checkProject(frame, { projectDir: root, facts }), []);
+  }
+});
+
+test("check reports a duplicate id, an escaped path, and a blown budget", () => {
   const reel = project(`
-size: [1920, 1080]
 maxMs: 1000
 assets:
   talk:
@@ -80,7 +87,6 @@ tracks:
     },
   });
   const codes = issues.map((issue) => issue.code);
-  assert.ok(codes.includes("not_portrait"));
   assert.ok(codes.includes("duplicate_clip_id"));
   assert.ok(codes.includes("unknown_asset"));
   assert.ok(codes.includes("asset_escapes_project"));
