@@ -9,6 +9,7 @@ export function Frame(props: {
   line: PreviewLine | undefined;
   faces: PreviewFace[];
   selectedFace: string | null;
+  hasCaptions: boolean;
 }) {
   const { clip, playheadMs } = props;
   const inGap = clip ? playheadMs < clip.contentInMs : true;
@@ -24,14 +25,13 @@ export function Frame(props: {
             ref={props.videoRef}
             className={inGap ? "picture hidden" : "picture"}
             src={clip.mediaUrl}
-            muted
             playsInline
             preload="auto"
             style={crop && clip.sourceWidth > 0 ? placed(clip, crop) : undefined}
           />
         ) : null}
         <div className="band top"><span>Platform</span></div>
-        <div className="band bottom"><span>Caption</span></div>
+        <div className="band bottom">{props.hasCaptions ? <span>Caption</span> : null}</div>
         {boxes.map((box) => (
           <div key={box.id} className={box.selected ? "facebox on" : "facebox"} style={box.style}>
             <span>{box.id}</span>

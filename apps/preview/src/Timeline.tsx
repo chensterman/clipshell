@@ -1,15 +1,17 @@
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { clock, type PreviewClip, type PreviewLine, type Selection } from "./types.ts";
+import { clock, faceSpans, type PreviewClip, type PreviewFace, type PreviewLine, type Selection } from "./types.ts";
 
 export function Timeline(props: {
   durationMs: number;
   playheadMs: number;
   clips: PreviewClip[];
   lines: PreviewLine[];
+  faces: PreviewFace[];
   selection: Selection | null;
   onSeek: (ms: number) => void;
   onRange: (t0: number, t1: number, playheadMs: number) => void;
   onWord: (lineId: string, word: string, t0: number, t1: number) => void;
+  onFace: (face: PreviewFace, t0: number, t1: number) => void;
 }) {
   const drag = useRef<{ startMs: number; startX: number; dragged: boolean } | null>(null);
   const suppressClick = useRef(false);
@@ -94,6 +96,7 @@ export function Timeline(props: {
           <div className="range" style={place(props.selection.t0, props.selection.t1)} />
         ) : null}
       </div>
+      {props.lines.some((line) => line.words.length > 0) ? (
       <div className="lane words">
         {props.lines.flatMap((line) =>
           line.words.map((word) => {
@@ -120,6 +123,35 @@ export function Timeline(props: {
           }),
         )}
       </div>
+      ) : null}
+      {props.faces.length > 0 ? (
+        <div className="lane faces">
+          {props.faces.flatMap((face) =>
+            faceSpans(face, props.clips, props.durationMs).map((span) => {
+              const selected = props.selection?.kind === "face" && props.selection.face === face.id && props.selection.t0 === span.t0;
+              return (
+                <button
+                  key={`${face.assetId}-${face.id}-${span.t0}`}
+                  type="button"
+                  className={selected ? `face-span ${face.role} on` : `face-span ${face.role}`}
+                  style={place(span.t0, span.t1)}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    if (suppressClick.current) {
+                      suppressClick.current = false;
+                      return;
+                    }
+                    props.onFace(face, span.t0, span.t1);
+                  }}
+                >
+                  {face.stillUrl ? <img src={face.stillUrl} alt="" /> : null}
+                  <span>{face.id}</span>
+                </button>
+              );
+            }),
+          )}
+        </div>
+      ) : null}
       <div className="playhead" style={{ left: `${(props.playheadMs / duration) * 100}%` }} />
     </div>
     </div>

@@ -75,7 +75,7 @@ h2 {
 .stage {
   flex: 1;
   display: grid;
-  grid-template-columns: 240px minmax(280px, 1fr) 280px;
+  grid-template-columns: 240px minmax(280px, 1fr);
   gap: 22px;
   align-items: center;
   min-height: 0;
@@ -266,7 +266,8 @@ h2 {
 .lane { position: relative; }
 .lane.clips { height: 32px; }
 .lane.words { height: 26px; }
-.segment, .tick {
+.lane.faces { height: 28px; }
+.segment, .tick, .face-span {
   position: absolute;
   top: 0;
   height: 100%;
@@ -304,6 +305,27 @@ h2 {
   background: rgba(231, 176, 137, 0.2);
   color: #ffe3c8;
 }
+.face-span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  background: #2a2622;
+  color: #f4efe6;
+  font-size: 12px;
+  text-align: left;
+  padding: 0 8px 0 3px;
+}
+.face-span img {
+  width: 18px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex: none;
+}
+.face-span.keep { background: #24362c; }
+.face-span.blur { background: #5a322c; }
+.face-span.on { outline: 1px solid #e7b089; outline-offset: -1px; }
 .playhead {
   position: absolute;
   top: 0;
@@ -329,6 +351,6 @@ h2 {
 
 @media (max-width: 860px) {
   .shell { padding: 14px 16px 12px; gap: 10px; }
-  .stage { grid-template-columns: 168px minmax(180px, 1fr) 196px; gap: 14px; }
+  .stage { grid-template-columns: 168px minmax(180px, 1fr); gap: 14px; }
   h1 { font-size: 18px; }
 }

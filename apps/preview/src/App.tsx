@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Frame } from "./Frame.tsx";
 import { Timeline } from "./Timeline.tsx";
-import { clipAt, clock, type PreviewLine, type PreviewModel, type Selection, type Session } from "./types.ts";
+import { clipAt, clock, engagedFaces, type PreviewLine, type PreviewModel, type Selection, type Session } from "./types.ts";
 
 export function App() {
   const [model, setModel] = useState<PreviewModel | null>(null);
@@ -148,18 +148,13 @@ export function App() {
     const clip = clipAt(model.clips, playheadMs);
     if (video && clip && playheadMs >= clip.contentInMs) {
       const target = (clip.srcInMs + playheadMs - clip.contentInMs) / 1000;
-      if (Math.abs(video.currentTime - target) > 0.05) {
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            video.removeEventListener("seeked", done);
-            resolve();
-          };
-          video.addEventListener("seeked", done);
-          video.currentTime = target;
-        });
-      }
+      const needsSeek = Math.abs(video.currentTime - target) > 0.05;
+      // play() has to start in the click. Awaiting the seek first drops the
+      // user gesture, and the browser then refuses playback with sound.
+      const started = video.play();
+      if (needsSeek) video.currentTime = target;
       try {
-        await video.play();
+        await started;
       } catch {
         setPlaying(false);
         return;
@@ -179,6 +174,8 @@ export function App() {
   const clip = clipAt(model.clips, playhead);
   const line = lineAt(model.lines, playhead);
   const selection = session.selection ?? null;
+  const faces = engagedFaces(model.faces);
+  const hasCaptions = model.lines.some((item) => item.words.length > 0);
 
   return (
     <main className="shell">
@@ -210,6 +207,11 @@ export function App() {
               <span>{clock(item.contentInMs)}–{clock(item.timelineOutMs)}</span>
             </button>
           ))}
+          <div className="selection">
+            <h2>Selection</h2>
+            <SelectionCopy selection={selection} />
+            <p className="hint">Written to .clip/session.json. The project file stays as it is.</p>
+          </div>
         </section>
         <section className="stage-center">
           <Frame
@@ -218,47 +220,26 @@ export function App() {
             clip={clip}
             playheadMs={playhead}
             line={line}
-            faces={model.faces}
+            faces={faces}
+            hasCaptions={hasCaptions}
             selectedFace={selection?.kind === "face" ? selection.face ?? null : null}
           />
           <button type="button" className="play" onClick={() => void toggle()} aria-pressed={playing}>
             {playing ? "Pause" : "Play"}
           </button>
         </section>
-        <section className="rail" aria-label="Faces">
-          <h2>Faces</h2>
-          {model.faces.length === 0 ? <p className="hint">No face tracks yet. Run clip index, then choose who to blur.</p> : null}
-          {model.faces.map((face) => (
-            <button
-              key={`${face.assetId}-${face.id}`}
-              type="button"
-              className={selection?.kind === "face" && selection.face === face.id ? "face on" : "face"}
-              aria-pressed={selection?.kind === "face" && selection.face === face.id}
-              onClick={() => commit({ playheadMs: playhead, selection: { kind: "face", face: face.id, assetId: face.assetId } }, true)}
-            >
-              {face.stillUrl ? <img src={face.stillUrl} alt="" /> : <span className="monogram">{face.id.slice(-2)}</span>}
-              <span className="meta">
-                <strong>{face.id}</strong>
-                <span className={`pill ${face.role}`}>{face.following ? `${label(face.role)} · follow` : label(face.role)}</span>
-              </span>
-            </button>
-          ))}
-          <div className="selection">
-            <h2>Selection</h2>
-            <SelectionCopy selection={selection} />
-            <p className="hint">Written to .clip/session.json. The project file stays as it is.</p>
-          </div>
-        </section>
       </div>
       <Timeline
         durationMs={model.durationMs}
         playheadMs={playhead}
         clips={model.clips}
-        lines={model.lines}
+        lines={hasCaptions ? model.lines : []}
+        faces={faces}
         selection={selection}
         onSeek={(ms) => commit({ ...session, playheadMs: ms }, false)}
         onRange={(t0, t1, ms) => commit({ playheadMs: ms, selection: { kind: "range", t0, t1, clipId: clip?.id } }, false)}
         onWord={(lineId, word, t0, t1) => commit({ playheadMs: t0, selection: { kind: "word", lineId, word, t0, t1 } }, true)}
+        onFace={(face, t0, t1) => commit({ playheadMs: t0, selection: { kind: "face", face: face.id, assetId: face.assetId, t0, t1 } }, true)}
       />
     </main>
   );
@@ -268,16 +249,10 @@ function lineAt(lines: PreviewLine[], ms: number): PreviewLine | undefined {
   return lines.find((line) => ms >= line.t0 && ms < line.t1);
 }
 
-function label(role: "blur" | "keep" | "open"): string {
-  if (role === "blur") return "blur";
-  if (role === "keep") return "keep";
-  return "unchosen";
-}
-
 function SelectionCopy(props: { selection: Selection | null }) {
   const selection = props.selection;
   if (!selection) return <p>Click a face, a word, or drag the timeline.</p>;
-  if (selection.kind === "face") return <p>{selection.face} on {selection.assetId}</p>;
+  if (selection.kind === "face") return <p>{selection.face} {clock(selection.t0 ?? 0)}–{clock(selection.t1 ?? 0)}</p>;
   if (selection.kind === "word") return <p>“{selection.word}” {clock(selection.t0 ?? 0)}–{clock(selection.t1 ?? 0)}</p>;
   return <p>{clock(selection.t0 ?? 0)}–{clock(selection.t1 ?? 0)}{selection.clipId ? ` · ${selection.clipId}` : ""}</p>;
 }
