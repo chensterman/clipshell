@@ -214,6 +214,7 @@ export function App() {
   return (
     <main className="shell">
       <header className="topbar">
+        <img className="logo" src="/logo.svg" alt="" width={22} height={22} />
         <p className="mark">Clipshell</p>
         <h1>{model.file}</h1>
       </header>
