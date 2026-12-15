@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { Frame } from "./Frame.tsx";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Frame, frameStyle } from "./Frame.tsx";
 import { Timeline } from "./Timeline.tsx";
-import { clipAt, clock, engagedFaces, type PreviewLine, type PreviewModel, type Selection, type Session } from "./types.ts";
+import { clipAt, clock, engagedFaces, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
 
 export function App() {
   const [model, setModel] = useState<PreviewModel | null>(null);
@@ -9,13 +9,22 @@ export function App() {
   const [session, setSession] = useState<Session>({ playheadMs: 0, selection: null });
   const [playing, setPlaying] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const playerRef = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
   const playingRef = useRef(false);
   const sessionRef = useRef(session);
   const saveTimer = useRef(0);
   const hydrated = useRef(false);
+  const pendingSeek = useRef<{ target: number; until: number } | null>(null);
   const commitRef = useRef<(next: Session, immediate: boolean) => void>(() => {});
   sessionRef.current = session;
   playingRef.current = playing;
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(document.fullscreenElement === playerRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -58,6 +67,12 @@ export function App() {
       lastNow = now;
       const video = videoRef.current;
       const current = sessionRef.current;
+      const hold = pendingSeek.current;
+      if (video && hold && Math.abs(video.currentTime - hold.target) > 0.12 && now < hold.until) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      pendingSeek.current = null;
       const clip = clipAt(model.clips, current.playheadMs);
       if (!video || !clip) {
         setPlaying(false);
@@ -133,6 +148,18 @@ export function App() {
   }
   commitRef.current = commit;
 
+  function movePlayhead(playheadMs: number, selection: Session["selection"], immediate: boolean) {
+    commit({ playheadMs, selection }, immediate);
+    const video = videoRef.current;
+    const currentModel = model;
+    if (!video || !currentModel || !playingRef.current) return;
+    const clip = clipAt(currentModel.clips, playheadMs);
+    if (!clip || playheadMs < clip.contentInMs) return;
+    const target = (clip.srcInMs + playheadMs - clip.contentInMs) / 1000;
+    pendingSeek.current = { target, until: performance.now() + 400 };
+    video.currentTime = target;
+  }
+
   async function toggle() {
     const video = videoRef.current;
     if (!model) return;
@@ -163,6 +190,13 @@ export function App() {
     setPlaying(true);
   }
 
+  function toggleFullscreen() {
+    const player = playerRef.current;
+    if (!player) return;
+    if (document.fullscreenElement === player) void document.exitFullscreen();
+    else void player.requestFullscreen();
+  }
+
   if (failed) {
     return <main className="shell"><p className="empty">{failed}</p></main>;
   }
@@ -180,14 +214,8 @@ export function App() {
   return (
     <main className="shell">
       <header className="topbar">
-        <div>
-          <p className="mark">Clipshell</p>
-          <h1>{model.file}</h1>
-        </div>
-        <p className="clock">
-          {model.size[0]}×{model.size[1]}
-          <span> {clock(playhead)} / {clock(model.durationMs)}</span>
-        </p>
+        <p className="mark">Clipshell</p>
+        <h1>{model.file}</h1>
       </header>
       {model.issues.length > 0 ? (
         <p className="banner">{model.issues[0]?.message}</p>
@@ -201,32 +229,44 @@ export function App() {
               key={item.id}
               type="button"
               className={clip?.id === item.id ? "row on" : "row"}
-              onClick={() => commit({ playheadMs: item.contentInMs, selection: { kind: "range", t0: item.contentInMs, t1: item.timelineOutMs, clipId: item.id } }, true)}
+              onClick={() => movePlayhead(item.contentInMs, { kind: "range", t0: item.contentInMs, t1: item.timelineOutMs, clipId: item.id }, true)}
             >
               <strong>{item.id}</strong>
               <span>{clock(item.contentInMs)}–{clock(item.timelineOutMs)}</span>
             </button>
           ))}
-          <div className="selection">
-            <h2>Selection</h2>
-            <SelectionCopy selection={selection} />
-            <p className="hint">Written to .clip/session.json. The project file stays as it is.</p>
-          </div>
         </section>
         <section className="stage-center">
-          <Frame
-            videoRef={videoRef}
-            size={model.size}
-            clip={clip}
-            playheadMs={playhead}
-            line={line}
-            faces={faces}
-            hasCaptions={hasCaptions}
-            selectedFace={selection?.kind === "face" ? selection.face ?? null : null}
-          />
-          <button type="button" className="play" onClick={() => void toggle()} aria-pressed={playing}>
-            {playing ? "Pause" : "Play"}
-          </button>
+          <div className="player" ref={playerRef} style={frameStyle(model.size)}>
+            <Frame
+              videoRef={videoRef}
+              clip={clip}
+              playheadMs={playhead}
+              line={line}
+              faces={faces}
+              selectedFace={selection?.kind === "face" ? selection.face ?? null : null}
+            />
+            <div className="transport">
+              {fullscreen ? (
+                <Scrub
+                  durationMs={model.durationMs}
+                  playheadMs={playhead}
+                  onSeek={(ms) => movePlayhead(ms, session.selection ?? null, false)}
+                />
+              ) : null}
+              <div className="transport-row">
+                <p className="clock">{clock(playhead)}<span> / {clock(model.durationMs)}</span></p>
+                <p className="size">{model.size[0]}×{model.size[1]}</p>
+                <span className="transport-gap" />
+                <button type="button" className="icon" onClick={() => void toggle()} aria-pressed={playing} aria-label={playing ? "Pause" : "Play"}>
+                  {playing ? <PauseIcon /> : <PlayIcon />}
+                </button>
+                <button type="button" className="icon quiet" onClick={toggleFullscreen} aria-pressed={fullscreen} aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}>
+                  {fullscreen ? <ExitFullscreenIcon /> : <FullscreenIcon />}
+                </button>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
       <Timeline
@@ -236,10 +276,10 @@ export function App() {
         lines={hasCaptions ? model.lines : []}
         faces={faces}
         selection={selection}
-        onSeek={(ms) => commit({ ...session, playheadMs: ms }, false)}
-        onRange={(t0, t1, ms) => commit({ playheadMs: ms, selection: { kind: "range", t0, t1, clipId: clip?.id } }, false)}
-        onWord={(lineId, word, t0, t1) => commit({ playheadMs: t0, selection: { kind: "word", lineId, word, t0, t1 } }, true)}
-        onFace={(face, t0, t1) => commit({ playheadMs: t0, selection: { kind: "face", face: face.id, assetId: face.assetId, t0, t1 } }, true)}
+        onSeek={(ms) => movePlayhead(ms, session.selection ?? null, false)}
+        onRange={(t0, t1, ms) => movePlayhead(ms, { kind: "range", t0, t1, clipId: clip?.id }, false)}
+        onWord={(lineId, word, t0, t1) => movePlayhead(t0, { kind: "word", lineId, word, t0, t1 }, true)}
+        onFace={(face, t0, t1) => movePlayhead(t0, { kind: "face", face: face.id, assetId: face.assetId, t0, t1 }, true)}
       />
     </main>
   );
@@ -249,10 +289,71 @@ function lineAt(lines: PreviewLine[], ms: number): PreviewLine | undefined {
   return lines.find((line) => ms >= line.t0 && ms < line.t1);
 }
 
-function SelectionCopy(props: { selection: Selection | null }) {
-  const selection = props.selection;
-  if (!selection) return <p>Click a face, a word, or drag the timeline.</p>;
-  if (selection.kind === "face") return <p>{selection.face} {clock(selection.t0 ?? 0)}–{clock(selection.t1 ?? 0)}</p>;
-  if (selection.kind === "word") return <p>“{selection.word}” {clock(selection.t0 ?? 0)}–{clock(selection.t1 ?? 0)}</p>;
-  return <p>{clock(selection.t0 ?? 0)}–{clock(selection.t1 ?? 0)}{selection.clipId ? ` · ${selection.clipId}` : ""}</p>;
+function Scrub(props: { durationMs: number; playheadMs: number; onSeek: (ms: number) => void }) {
+  function seek(event: ReactPointerEvent<HTMLDivElement>) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const ratio = bounds.width === 0 ? 0 : (event.clientX - bounds.left) / bounds.width;
+    props.onSeek(Math.round(Math.min(1, Math.max(0, ratio)) * props.durationMs));
+  }
+
+  const ratio = props.durationMs === 0 ? 0 : props.playheadMs / props.durationMs;
+  return (
+    <div
+      className="scrub"
+      role="slider"
+      aria-label="Timeline"
+      aria-valuemin={0}
+      aria-valuemax={props.durationMs}
+      aria-valuenow={Math.round(props.playheadMs)}
+      aria-valuetext={clock(props.playheadMs)}
+      tabIndex={0}
+      onPointerDown={(event) => {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        seek(event);
+      }}
+      onPointerMove={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) seek(event);
+      }}
+      onKeyDown={(event) => {
+        const step = event.shiftKey ? 1000 : 100;
+        if (event.key === "ArrowRight") props.onSeek(Math.min(props.durationMs, props.playheadMs + step));
+        if (event.key === "ArrowLeft") props.onSeek(Math.max(0, props.playheadMs - step));
+      }}
+    >
+      <div className="scrub-bar" />
+      <div className="scrub-fill" style={{ width: `${ratio * 100}%` }} />
+    </div>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M8 5.5v13l11-6.5-11-6.5z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function PauseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6 5h4.5v14H6V5zm7.5 0H18v14h-4.5V5z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function FullscreenIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 9V4h5v2H6v3H4zm10-5h5v5h-2V6h-3V4zM4 15h2v3h3v2H4v-5zm14 3v-3h2v5h-5v-2h3z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ExitFullscreenIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z" fill="currentColor" />
+    </svg>
+  );
 }

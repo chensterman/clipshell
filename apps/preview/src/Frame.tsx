@@ -3,13 +3,11 @@ import { cropAt, type PreviewClip, type PreviewFace, type PreviewLine } from "./
 
 export function Frame(props: {
   videoRef: RefObject<HTMLVideoElement | null>;
-  size: [number, number];
   clip: PreviewClip | undefined;
   playheadMs: number;
   line: PreviewLine | undefined;
   faces: PreviewFace[];
   selectedFace: string | null;
-  hasCaptions: boolean;
 }) {
   const { clip, playheadMs } = props;
   const inGap = clip ? playheadMs < clip.contentInMs : true;
@@ -18,7 +16,7 @@ export function Frame(props: {
   const boxes = clip && crop ? boxesFor(props.faces, clip.asset, sourceT, crop, props.selectedFace) : [];
 
   return (
-    <div className="phone" style={frameStyle(props.size)}>
+    <div className="phone">
       <div className="screen">
         {clip && clip.sourceWidth > 0 ? (
           <video
@@ -30,8 +28,6 @@ export function Frame(props: {
             style={crop && clip.sourceWidth > 0 ? placed(clip, crop) : undefined}
           />
         ) : null}
-        <div className="band top"><span>Platform</span></div>
-        <div className="band bottom">{props.hasCaptions ? <span>Caption</span> : null}</div>
         {boxes.map((box) => (
           <div key={box.id} className={box.selected ? "facebox on" : "facebox"} style={box.style}>
             <span>{box.id}</span>
@@ -51,7 +47,7 @@ export function Frame(props: {
   );
 }
 
-function frameStyle(size: [number, number]): CSSProperties {
+export function frameStyle(size: [number, number]): CSSProperties {
   const ratio = size[0] / size[1];
   const bands = ratio <= 0.7 ? [12, 18] : ratio <= 0.95 ? [8, 14] : ratio <= 1.1 ? [6, 12] : [8, 12];
   return {
@@ -81,8 +77,6 @@ function boxesFor(
   const drawn: { id: string; selected: boolean; style: CSSProperties }[] = [];
   for (const face of faces) {
     if (face.assetId !== assetId) continue;
-    const show = face.following || face.id === selectedFace;
-    if (!show) continue;
     const sample = nearest(face.samples, sourceT);
     if (!sample) continue;
     drawn.push({
