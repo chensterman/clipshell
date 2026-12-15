@@ -254,6 +254,29 @@ h2 {
   border: 1px solid #2e2a26;
   user-select: none;
 }
+.track-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+.fit {
+  border: 0;
+  background: transparent;
+  color: #cbbbaa;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.fit:disabled { opacity: 0.35; cursor: default; }
+.scroller {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  padding-top: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #5c534b transparent;
+}
 .strip {
   position: relative;
   display: flex;
@@ -267,7 +290,7 @@ h2 {
 .lane.clips { height: 32px; }
 .lane.words { height: 26px; }
 .lane.faces { height: 28px; }
-.segment, .tick, .face-span {
+.segment, .tick, .phrase, .face-span {
   position: absolute;
   top: 0;
   height: 100%;
@@ -293,7 +316,7 @@ h2 {
   background: rgba(231, 176, 137, 0.28);
   pointer-events: none;
 }
-.tick {
+.tick, .phrase {
   border-radius: 6px;
   background: #2a2622;
   color: #cbbbaa;
@@ -301,7 +324,7 @@ h2 {
   text-align: left;
   padding: 0 6px;
 }
-.tick.on {
+.tick.on, .phrase.on {
   background: rgba(231, 176, 137, 0.2);
   color: #ffe3c8;
 }
