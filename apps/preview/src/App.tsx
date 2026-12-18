@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Frame, frameStyle } from "./Frame.tsx";
 import { Timeline } from "./Timeline.tsx";
-import { clipAt, clock, engagedFaces, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
+import { clipAt, clock, engagedFaces, type CaptionStyle, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
 
 export function App() {
   const [model, setModel] = useState<PreviewModel | null>(null);
@@ -190,6 +190,37 @@ export function App() {
     setPlaying(true);
   }
 
+  function saveFaceRole(face: string, role: "blur" | "keep") {
+    setModel((current) => current ? {
+      ...current,
+      faces: current.faces.map((item) => item.id === face ? { ...item, role } : item),
+    } : current);
+    void fetch("/api/face-role", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ face, role }),
+    }).then((response) => {
+      if (!response.ok) return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
+      return null;
+    }).then((body) => {
+      if (body?.clips) setModel(body);
+    }).catch(() => {});
+  }
+
+  function saveCaption(style: CaptionStyle) {
+    setModel((current) => (current ? { ...current, caption: style } : current));
+    void fetch("/api/caption-style", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(style),
+    }).then((response) => {
+      if (!response.ok) return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
+      return null;
+    }).then((body) => {
+      if (body?.clips) setModel(body);
+    }).catch(() => {});
+  }
+
   function toggleFullscreen() {
     const player = playerRef.current;
     if (!player) return;
@@ -246,6 +277,16 @@ export function App() {
               line={line}
               faces={faces}
               selectedFace={selection?.kind === "face" ? selection.face ?? null : null}
+              size={model.size}
+              blurStrength={model.blurStrength}
+              caption={model.caption}
+              captionFonts={model.captionFonts}
+              onCaption={saveCaption}
+              onSelectFace={(face) => {
+                const match = model.faces.find((item) => item.id === face);
+                commit({ playheadMs: playhead, selection: { kind: "face", face, assetId: match?.assetId, t0: playhead, t1: playhead } }, true);
+              }}
+              onFaceRole={saveFaceRole}
             />
             <div className="transport">
               {fullscreen ? (

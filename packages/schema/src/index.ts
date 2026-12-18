@@ -1,5 +1,8 @@
 import { parse as parseYaml, stringify } from "yaml";
 import { z } from "zod";
+import { captionStyleField, type CaptionStyle } from "./caption.ts";
+
+export { captionFonts, captionStyleSchema, snapCaption, type CaptionStyle } from "./caption.ts";
 
 const faceRefSchema = z.string().regex(/^face:[A-Za-z0-9_-]+$/);
 
@@ -37,7 +40,7 @@ export const videoTrackSchema = z.object({
 export const captionTrackSchema = z.object({
   id: z.string().min(1),
   kind: z.literal("caption"),
-  style: z.literal("karaoke").default("karaoke"),
+  style: captionStyleField,
   lines: z.array(captionLineSchema),
 });
 
@@ -136,6 +139,35 @@ export function timelineDurationMs(project: Project): number {
 
 export function writeProject(project: Project): string {
   return stringify(project);
+}
+
+/** Move one face between blur and keep. A face is never left in both lists. */
+export function setFaceRole(project: Project, face: string, role: "blur" | "keep"): Project | undefined {
+  if (!/^face:[A-Za-z0-9_-]+$/.test(face)) return undefined;
+  let strength = 24;
+  const blur: string[] = [];
+  const keep: string[] = [];
+  for (const effect of project.effects) {
+    const list = effect.kind === "blur_faces" ? blur : keep;
+    if (effect.kind === "blur_faces") strength = effect.strength;
+    for (const track of effect.tracks) {
+      if (track !== face && !list.includes(track)) list.push(track);
+    }
+  }
+  (role === "blur" ? blur : keep).push(face);
+  const effects: Effect[] = [];
+  if (blur.length > 0) effects.push({ kind: "blur_faces", tracks: blur, strength });
+  if (keep.length > 0) effects.push({ kind: "keep_faces", tracks: keep });
+  return { ...project, effects };
+}
+
+/** Replace the caption look. Returns undefined when the reel has no caption track. */
+export function applyCaptionStyle(project: Project, style: CaptionStyle): Project | undefined {
+  if (!project.tracks.some(isCaptionTrack)) return undefined;
+  return {
+    ...project,
+    tracks: project.tracks.map((track) => (isCaptionTrack(track) ? { ...track, style } : track)),
+  };
 }
 
 export function parseProject(text: string): ParseResult {

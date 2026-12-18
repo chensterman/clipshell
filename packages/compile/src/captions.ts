@@ -1,5 +1,7 @@
 import {
+  captionStyleSchema,
   clipSpanMs,
+  isCaptionTrack,
   isVideoTrack,
   type CaptionLine,
   type CaptionWord,
@@ -55,11 +57,12 @@ export function groupCaptionLines(words: CaptionWord[]): CaptionLine[] {
 
 export function withCaptions(project: Project, indexes: Record<string, WordIndex>): Project {
   const lines = groupCaptionLines(mapWordsToTimeline(project, indexes));
+  const previous = project.tracks.find(isCaptionTrack);
   return {
     ...project,
     tracks: [
       ...project.tracks.filter(isVideoTrack),
-      { id: "captions", kind: "caption", style: "karaoke", lines },
+      { id: previous?.id ?? "captions", kind: "caption", style: previous?.style ?? captionStyleSchema.parse({}), lines },
     ],
   };
 }

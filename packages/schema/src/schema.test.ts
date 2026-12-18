@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseProject, timelineDurationMs } from "./index.ts";
+import { applyCaptionStyle, parseProject, setFaceRole, snapCaption, timelineDurationMs, writeProject } from "./index.ts";
 
 const reel = `
 preset: reel
@@ -103,6 +103,72 @@ effects:
   }
   assert.equal(result.project.effects[0]?.kind, "blur_faces");
   if (result.project.effects[0]?.kind === "blur_faces") assert.equal(result.project.effects[0].strength, 24);
+});
+
+test("a karaoke string and a caption look both parse, and the look round-trips", () => {
+  const plain = parseProject(`
+${reel}
+  - id: captions
+    kind: caption
+    style: karaoke
+    lines:
+      - id: l1
+        words:
+          - { t0: 0, t1: 400, w: hello }
+`);
+  assert.equal(plain.ok, true);
+  if (!plain.ok) return;
+  const track = plain.project.tracks[1];
+  assert.equal(track?.kind, "caption");
+  if (track?.kind !== "caption") return;
+  assert.equal(track.style.font, "Arial");
+  assert.equal(track.style.align, "bottom");
+
+  const styled = applyCaptionStyle(plain.project, {
+    ...track.style,
+    font: "Georgia",
+    size: 0.06,
+    color: "#ffee00",
+    highlight: "#ffffff",
+    outline: "#111111",
+    align: "top",
+    margin: 0.12,
+  });
+  assert.ok(styled);
+  if (!styled) return;
+  const again = parseProject(writeProject(styled));
+  assert.equal(again.ok, true);
+  if (!again.ok) return;
+  const written = again.project.tracks[1];
+  assert.equal(written?.kind, "caption");
+  if (written?.kind !== "caption") return;
+  assert.equal(written.style.font, "Georgia");
+  assert.equal(written.style.color, "#ffee00");
+  assert.equal(written.style.align, "top");
+  assert.equal(snapCaption({ top: 0.05, height: 0.08, safeTop: 0.12, safeBottom: 0.18 }).align, "top");
+  assert.equal(snapCaption({ top: 0.4, height: 0.08, safeTop: 0.12, safeBottom: 0.18 }).align, "middle");
+  assert.equal(snapCaption({ top: 0.7, height: 0.08, safeTop: 0.12, safeBottom: 0.18 }).align, "bottom");
+});
+
+test("setFaceRole moves a face from keep to blur without listing it twice", () => {
+  const parsed = parseProject(`
+${reel}
+effects:
+  - kind: keep_faces
+    tracks: [face:f1, face:f2]
+`);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const next = setFaceRole(parsed.project, "face:f2", "blur");
+  assert.ok(next);
+  if (!next) return;
+  const blur = next.effects.find((effect) => effect.kind === "blur_faces");
+  const keep = next.effects.find((effect) => effect.kind === "keep_faces");
+  assert.deepEqual(blur?.tracks, ["face:f2"]);
+  assert.deepEqual(keep?.tracks, ["face:f1"]);
+  const back = setFaceRole(next, "face:f2", "keep");
+  assert.deepEqual(back?.effects.find((effect) => effect.kind === "blur_faces"), undefined);
+  assert.deepEqual(back?.effects.find((effect) => effect.kind === "keep_faces")?.tracks, ["face:f1", "face:f2"]);
 });
 
 test("parse reports invalid YAML", () => {

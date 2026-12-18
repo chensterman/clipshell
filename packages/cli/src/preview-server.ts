@@ -8,7 +8,7 @@ import { probeMedia } from "./media.ts";
 import { buildPreviewModel, type PreviewModel } from "./preview-model.ts";
 import { faceIndexRel, readFaceFile } from "./faces-media.ts";
 import { resolveInside, type AssetFacts, type FaceIndex } from "@clipshell/compile";
-import { parseProject, type Project } from "@clipshell/schema";
+import { applyCaptionStyle, captionStyleSchema, parseProject, setFaceRole, writeProject, type Project } from "@clipshell/schema";
 import { z } from "zod";
 
 const sessionSchema = z.object({
@@ -106,6 +106,53 @@ async function handle(
   }
   if (req.method === "GET" && url.pathname === "/api/session") {
     sendJson(res, 200, await readSession(io.projectDir));
+    return;
+  }
+  if (req.method === "PUT" && url.pathname === "/api/caption-style") {
+    const body = await readBody(req);
+    let json: unknown;
+    try {
+      json = JSON.parse(body);
+    } catch {
+      sendJson(res, 400, { ok: false, message: "Caption style was not valid JSON." });
+      return;
+    }
+    const style = captionStyleSchema.safeParse(json);
+    if (!style.success) {
+      sendJson(res, 400, { ok: false, message: "Caption style did not match the expected shape." });
+      return;
+    }
+    const project = await loadProject(io.file);
+    const next = project ? applyCaptionStyle(project, style.data) : undefined;
+    if (!next) {
+      sendJson(res, 400, { ok: false, message: "This reel has no caption track." });
+      return;
+    }
+    await writeFile(io.file, writeProject(next));
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (req.method === "PUT" && url.pathname === "/api/face-role") {
+    const body = await readBody(req);
+    let json: { face?: unknown; role?: unknown };
+    try {
+      json = JSON.parse(body) as { face?: unknown; role?: unknown };
+    } catch {
+      sendJson(res, 400, { ok: false, message: "Face role was not valid JSON." });
+      return;
+    }
+    if ((json.role !== "blur" && json.role !== "keep") || typeof json.face !== "string") {
+      sendJson(res, 400, { ok: false, message: "Face role needs a face id and a role of blur or keep." });
+      return;
+    }
+    const project = await loadProject(io.file);
+    const next = project ? setFaceRole(project, json.face, json.role) : undefined;
+    if (!next) {
+      sendJson(res, 400, { ok: false, message: "That face id is not valid." });
+      return;
+    }
+    await writeFile(io.file, writeProject(next));
+    sendJson(res, 200, { ok: true });
     return;
   }
   if (req.method === "PUT" && url.pathname === "/api/session") {

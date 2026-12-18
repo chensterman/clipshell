@@ -27,6 +27,17 @@ export type PreviewFace = {
   samples: { t: number; x: number; y: number; w: number; h: number }[];
 };
 
+export type CaptionStyle = {
+  mode: "karaoke";
+  font: string;
+  size: number;
+  color: string;
+  highlight: string;
+  outline: string;
+  align: "top" | "middle" | "bottom";
+  margin: number;
+};
+
 export type PreviewLine = {
   id: string;
   t0: number;
@@ -43,6 +54,9 @@ export type PreviewModel = {
   clips: PreviewClip[];
   lines: PreviewLine[];
   faces: PreviewFace[];
+  caption: CaptionStyle | null;
+  captionFonts: string[];
+  blurStrength: number;
 };
 
 export type Selection = {

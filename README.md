@@ -8,7 +8,7 @@ Speech and faces are indexed on this machine, and the media never has to leave d
 
 ## Architecture
 
-`clip` reads `reel.yaml`, and the commands that change a cut write that same file back. Indexing then splits. Captions and jump cuts come from a word index built by ffmpeg and whisper.cpp, while face detection is a separate pass through Swift Vision that writes tracks and stills. Render reads the reel plus both indexes and burns an mp4. The preview reads the same inputs, and clicking the timeline only stores the playhead and selection in `.clip/session.json`.
+`clip` reads `reel.yaml`, and the commands that change a cut write that same file back. Indexing then splits. Captions and jump cuts come from a word index built by ffmpeg and whisper.cpp, while face detection is a separate pass through Swift Vision that writes tracks and stills. Render reads the reel plus both indexes and burns an mp4. The preview reads the same inputs. Clicking the timeline only stores the playhead and selection in `.clip/session.json`. Dragging a caption, or changing its font, color, or size, writes that look back into the caption track. Choosing Blur or Keep on a face writes `blur_faces` or `keep_faces`, and that blur shows in the preview as well as in the render.
 
 ```mermaid
 flowchart TB
@@ -125,7 +125,7 @@ effects:
     tracks: [face:f1]
 ```
 
-Asset paths have to stay inside the project. `face:f1` is a track id from that asset's face index, which comes from detection and tracking rather than a database of people. `blur_faces` masks the tracks you list, `keep_faces` leaves those tracks sharp, and `reframe.follow` pans the frame to one of them. Faces you never name are left as they are.
+Asset paths have to stay inside the project. `face:f1` is a track id from that asset's face index, which comes from detection and tracking rather than a database of people. `blur_faces` masks the tracks you list, `keep_faces` leaves those tracks sharp, and you can switch a face between those two from the preview. `reframe.follow` pans the frame to one of them. Faces you never name are left as they are.
 
 ## Commands
 

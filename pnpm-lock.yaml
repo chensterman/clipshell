@@ -20,6 +20,9 @@ importers:
 
   apps/preview:
     dependencies:
+      '@clipshell/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
       react:
         specifier: ^19.0.0
         version: 19.3.1

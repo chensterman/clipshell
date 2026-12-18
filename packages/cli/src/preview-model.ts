@@ -7,9 +7,11 @@ import {
   type FaceIndex,
 } from "@clipshell/compile";
 import {
+  captionFonts,
   isCaptionTrack,
   isVideoTrack,
   timelineDurationMs,
+  type CaptionStyle,
   type Issue,
   type Project,
 } from "@clipshell/schema";
@@ -52,6 +54,9 @@ export type PreviewModel = {
   clips: PreviewClip[];
   lines: { id: string; t0: number; t1: number; words: { t0: number; t1: number; w: string }[] }[];
   faces: PreviewFace[];
+  caption: CaptionStyle | null;
+  captionFonts: readonly string[];
+  blurStrength: number;
 };
 
 export function buildPreviewModel(input: {
@@ -124,6 +129,9 @@ export function buildPreviewModel(input: {
     clips,
     lines,
     faces,
+    caption: captions?.style ?? null,
+    captionFonts,
+    blurStrength: policy.strength,
   };
 }
 

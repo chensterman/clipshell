@@ -138,6 +138,8 @@ test("karaoke script uses centisecond tags and the render plan burns it", () => 
   const ass = renderAss(project);
   assert.match(ass, /\\k40\}hello/);
   assert.match(ass, /PlayResY: 1920/);
+  assert.match(ass, /Style: Karaoke,Arial,/);
+  assert.match(ass, /,2,80,80,/);
   const plan = planRender({
     project,
     projectDir: "/tmp/reel",
