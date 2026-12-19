@@ -6,3 +6,5 @@ renders/
 .tmp-tests/
 *.tsbuildinfo
 vision/detect_faces
+my-projects/
+.DS_Store
