@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { clock, faceSpans, type PreviewClip, type PreviewFace, type PreviewLine, type Selection } from "./types.ts";
+import { clipAt, clock, faceSpans, type PreviewClip, type PreviewFace, type PreviewLine, type Selection } from "./types.ts";
 
 /** Closest the timeline will zoom: about a couple of seconds across the strip, enough to read a word. */
 const MIN_SPAN_MS = 2000;
@@ -72,17 +72,50 @@ export function phraseGroups(lines: PreviewLine[], pxPerMs: number): PreviewLine
   return groups;
 }
 
+const MIN_CLIP_MS = 100;
+
+type ClipEdit = {
+  id: string;
+  srcInMs?: number;
+  srcOutMs?: number;
+  gapBeforeMs?: number;
+  gain?: number;
+  speed?: number;
+};
+
+type Draft = { id: string; srcIn: number; srcOut: number; gapBefore: number };
+
+export function shownClips(clips: PreviewClip[], draft: Draft | null): PreviewClip[] {
+  if (!draft) return clips;
+  let shift = 0;
+  return clips.map((clip) => {
+    const timelineInMs = clip.timelineInMs + shift;
+    if (clip.id !== draft.id) {
+      if (shift === 0) return clip;
+      return { ...clip, timelineInMs, contentInMs: clip.contentInMs + shift, timelineOutMs: clip.timelineOutMs + shift };
+    }
+    const speed = clip.speed || 1;
+    const content = Math.max(1, Math.round((draft.srcOut - draft.srcIn) / speed));
+    const contentInMs = timelineInMs + draft.gapBefore;
+    const timelineOutMs = contentInMs + content;
+    shift += timelineOutMs - (clip.timelineOutMs + shift);
+    return { ...clip, timelineInMs, contentInMs, timelineOutMs, srcInMs: draft.srcIn, srcOutMs: draft.srcOut };
+  });
+}
+
 export function Timeline(props: {
   durationMs: number;
   playheadMs: number;
   clips: PreviewClip[];
+  audio: PreviewClip[];
   lines: PreviewLine[];
   faces: PreviewFace[];
   selection: Selection | null;
   onSeek: (ms: number) => void;
-  onRange: (t0: number, t1: number, playheadMs: number) => void;
+  onRange: (t0: number, t1: number, playheadMs: number, clipId?: string) => void;
   onWord: (lineId: string, word: string, t0: number, t1: number) => void;
   onFace: (face: PreviewFace, t0: number, t1: number) => void;
+  onClip: (patch: ClipEdit) => void;
 }) {
   const drag = useRef<{ startMs: number; startX: number; dragged: boolean } | null>(null);
   const suppressClick = useRef(false);
@@ -92,6 +125,18 @@ export function Timeline(props: {
   const pendingStart = useRef<number | null>(null);
   const [spanMs, setSpanMs] = useState(duration);
   const [viewportPx, setViewportPx] = useState(0);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const clips = shownClips(props.clips, draft);
+  const audio = shownClips(props.audio ?? [], draft);
+  const open = clipAt(clips, props.playheadMs) ?? clipAt(audio, props.playheadMs) ?? null;
+
+  useEffect(() => {
+    if (!draft) return;
+    const clip = [...props.clips, ...(props.audio ?? [])].find((item) => item.id === draft.id);
+    if (!clip) return;
+    const gap = clip.contentInMs - clip.timelineInMs;
+    if (clip.srcInMs === draft.srcIn && clip.srcOutMs === draft.srcOut && gap === draft.gapBefore) setDraft(null);
+  }, [props.clips, props.audio, draft]);
   const seenDuration = useRef(duration);
   if (seenDuration.current !== duration) {
     const previous = seenDuration.current;
@@ -188,6 +233,9 @@ export function Timeline(props: {
   return (
     <div className="track">
     <div className="track-tools">
+      {open ? (
+        <ClipMeters clip={open} onClip={props.onClip} />
+      ) : <span />}
       <button type="button" className="fit" onClick={fit} disabled={fitted}>Fit</button>
     </div>
     <div
@@ -212,6 +260,7 @@ export function Timeline(props: {
       aria-valuetext={clock(props.playheadMs)}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
+        if ((event.target as HTMLElement).closest(".trim")) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         const ms = msFrom(event);
         drag.current = { startMs: ms, startX: event.clientX, dragged: false };
@@ -246,27 +295,50 @@ export function Timeline(props: {
       }}
     >
       <div className="lane clips">
-        {props.clips.map((clip) => (
-          <button
+        {clips.map((clip) => (
+          <ClipBlock
             key={clip.id}
-            type="button"
-            className="segment"
-            style={place(clip.timelineInMs, clip.timelineOutMs)}
-            onClick={() => {
-              if (suppressClick.current) {
-                suppressClick.current = false;
-                return;
-              }
-              props.onRange(clip.contentInMs, clip.timelineOutMs, clip.contentInMs);
+            clip={clip}
+            open={open?.id === clip.id}
+            place={place(clip.timelineInMs, clip.timelineOutMs)}
+            onTrim={(next) => {
+              suppressClick.current = true;
+              setDraft(next);
             }}
-          >
-            {clip.id}
-          </button>
+            onTrimEnd={(next) => {
+              setDraft(next);
+              props.onClip({ id: next.id, srcInMs: next.srcIn, srcOutMs: next.srcOut, gapBeforeMs: next.gapBefore });
+            }}
+            spanMs={spanMs}
+            viewportPx={viewportPx}
+          />
         ))}
         {props.selection?.kind === "range" && props.selection.t0 != null && props.selection.t1 != null ? (
           <div className="range" style={place(props.selection.t0, props.selection.t1)} />
         ) : null}
       </div>
+      {audio.length > 0 ? (
+        <div className="lane audio">
+          {audio.map((clip) => (
+            <ClipBlock
+              key={clip.id}
+              clip={clip}
+              open={open?.id === clip.id}
+              place={place(clip.timelineInMs, clip.timelineOutMs)}
+              onTrim={(next) => {
+                suppressClick.current = true;
+                setDraft(next);
+              }}
+              onTrimEnd={(next) => {
+                setDraft(next);
+                props.onClip({ id: next.id, srcInMs: next.srcIn, srcOutMs: next.srcOut, gapBeforeMs: next.gapBefore });
+              }}
+              spanMs={spanMs}
+              viewportPx={viewportPx}
+            />
+          ))}
+        </div>
+      ) : null}
       {props.lines.some((line) => line.words.length > 0) ? (
       <div className="lane words">
         {phraseGroups(props.lines, viewportPx / Math.max(spanMs, 1)).flatMap((line) => {
@@ -324,7 +396,7 @@ export function Timeline(props: {
       {props.faces.length > 0 ? (
         <div className="lane faces">
           {props.faces.flatMap((face) =>
-            faceSpans(face, props.clips, props.durationMs).map((span) => {
+            faceSpans(face, clips, props.durationMs).map((span) => {
               const selected = props.selection?.kind === "face" && props.selection.face === face.id && props.selection.t0 === span.t0;
               return (
                 <button
@@ -352,6 +424,129 @@ export function Timeline(props: {
       <div className="playhead" style={{ left: `${(props.playheadMs / duration) * 100}%` }} />
     </div>
     </div>
+    </div>
+  );
+}
+
+function ClipBlock(props: {
+  clip: PreviewClip;
+  open: boolean;
+  place: { left: string; width: string };
+  spanMs: number;
+  viewportPx: number;
+  onTrim: (draft: Draft) => void;
+  onTrimEnd: (draft: Draft) => void;
+}) {
+  function down(event: ReactPointerEvent<HTMLButtonElement>, edge: "in" | "out") {
+    event.stopPropagation();
+    event.preventDefault();
+    const clip = props.clip;
+    const origin = {
+      id: clip.id,
+      srcIn: clip.srcInMs,
+      srcOut: clip.srcOutMs,
+      gap: clip.contentInMs - clip.timelineInMs,
+      speed: clip.speed || 1,
+      limit: Math.max(clip.srcOutMs, clip.sourceDurationMs || clip.srcOutMs),
+      timelineIn: clip.timelineInMs,
+      contentIn: clip.contentInMs,
+      timelineOut: clip.timelineOutMs,
+      x: event.clientX,
+    };
+    const update = (clientX: number) => edgeDraft(edge, origin, clientX - origin.x, props.spanMs, props.viewportPx);
+    const move = (ev: PointerEvent) => props.onTrim(update(ev.clientX));
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      props.onTrimEnd(update(ev.clientX));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
+  return (
+    <div className={props.open ? "segment on" : "segment"} style={props.place}>
+      <span className="segment-body">{props.clip.id}</span>
+      <button type="button" className="trim left" aria-label={`Trim the start of ${props.clip.id}`} onPointerDown={(event) => down(event, "in")} />
+      <button type="button" className="trim right" aria-label={`Trim the end of ${props.clip.id}`} onPointerDown={(event) => down(event, "out")} />
+    </div>
+  );
+}
+
+function edgeDraft(
+  edge: "in" | "out",
+  origin: { id: string; srcIn: number; srcOut: number; gap: number; speed: number; limit: number; timelineIn: number; contentIn: number; timelineOut: number },
+  dx: number,
+  spanMs: number,
+  viewportPx: number,
+): Draft {
+  const dMs = (dx * spanMs) / Math.max(viewportPx, 1);
+  if (edge === "out") {
+    let srcOut = Math.round(origin.srcOut + dMs * origin.speed);
+    srcOut = Math.min(origin.limit, Math.max(origin.srcIn + MIN_CLIP_MS, srcOut));
+    return { id: origin.id, srcIn: origin.srcIn, srcOut, gapBefore: origin.gap };
+  }
+  const minContent = MIN_CLIP_MS / origin.speed;
+  let pointer = origin.contentIn + dMs;
+  pointer = Math.min(origin.timelineOut - minContent, Math.max(origin.timelineIn, pointer));
+  let srcIn = Math.round(origin.srcOut - (origin.timelineOut - pointer) * origin.speed);
+  srcIn = Math.max(0, Math.min(origin.srcOut - MIN_CLIP_MS, srcIn));
+  const content = Math.max(1, Math.round((origin.srcOut - srcIn) / origin.speed));
+  const gapBefore = Math.max(0, Math.round(origin.timelineOut - content - origin.timelineIn));
+  return { id: origin.id, srcIn, srcOut: origin.srcOut, gapBefore };
+}
+
+function ClipMeters(props: { clip: PreviewClip; onClip: (patch: ClipEdit) => void }) {
+  const [gain, setGain] = useState(props.clip.gain);
+  const [speed, setSpeed] = useState(props.clip.speed);
+  const timer = useRef(0);
+  useEffect(() => {
+    setGain(props.clip.gain);
+    setSpeed(props.clip.speed);
+  }, [props.clip.id, props.clip.gain, props.clip.speed]);
+
+  function send(patch: ClipEdit) {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => props.onClip(patch), 80);
+  }
+
+  return (
+    <div className="clip-meters">
+      <span>{props.clip.id}</span>
+      <label>
+        Gain
+        <input
+          type="range"
+          min={0}
+          max={4}
+          step={0.05}
+          value={gain}
+          aria-label="Gain"
+          onChange={(event) => {
+            const value = Number(event.target.value);
+            setGain(value);
+            send({ id: props.clip.id, gain: value });
+          }}
+        />
+        <span>{gain.toFixed(2)}{gain === 1 ? " original" : ""}</span>
+      </label>
+      <label>
+        Speed
+        <input
+          type="range"
+          min={0.5}
+          max={2}
+          step={0.05}
+          value={speed}
+          aria-label="Speed"
+          onChange={(event) => {
+            const value = Number(event.target.value);
+            setSpeed(value);
+            send({ id: props.clip.id, speed: value });
+          }}
+        />
+        <span>{speed.toFixed(2)}{speed === 1 ? " original" : ""}</span>
+      </label>
     </div>
   );
 }

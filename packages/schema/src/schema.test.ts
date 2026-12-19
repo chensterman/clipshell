@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyCaptionStyle, parseProject, setFaceRole, snapCaption, timelineDurationMs, writeProject } from "./index.ts";
+import { applyCaptionStyle, applyClipPatch, clipContentMs, parseProject, setFaceRole, snapCaption, timelineDurationMs, writeProject } from "./index.ts";
 
 const reel = `
 preset: reel
@@ -169,6 +169,53 @@ effects:
   const back = setFaceRole(next, "face:f2", "keep");
   assert.deepEqual(back?.effects.find((effect) => effect.kind === "blur_faces"), undefined);
   assert.deepEqual(back?.effects.find((effect) => effect.kind === "keep_faces")?.tracks, ["face:f1", "face:f2"]);
+});
+
+test("gain and speed default to 1, and speed shortens the timeline", () => {
+  const parsed = parseProject(reel);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const clip = parsed.project.tracks[0];
+  assert.equal(clip?.kind, "video");
+  if (clip?.kind !== "video") return;
+  assert.equal(clip.clips[0]?.gain, 1);
+  assert.equal(clip.clips[0]?.speed, 1);
+  const fast = applyClipPatch(parsed.project, { id: "c1", speed: 2 });
+  assert.ok(fast);
+  if (!fast) return;
+  const story = fast.tracks[0];
+  if (story?.kind !== "video") return;
+  assert.equal(clipContentMs(story.clips[0]!), 500);
+  assert.equal(timelineDurationMs(fast), 2200);
+  const loud = applyClipPatch(fast, { id: "c1", gain: 9 });
+  const loudClip = loud?.tracks[0];
+  if (loudClip?.kind !== "video") return;
+  assert.equal(loudClip.clips[0]?.gain, 4);
+  const trimmed = applyClipPatch(parsed.project, { id: "c1", srcInMs: 200, srcOutMs: 800, gapBeforeMs: 50, sourceDurationMs: 4000 });
+  const trimmedClip = trimmed?.tracks[0];
+  if (trimmedClip?.kind !== "video") return;
+  assert.equal(trimmedClip.clips[0]?.srcInMs, 200);
+  assert.equal(trimmedClip.clips[0]?.srcOutMs, 800);
+  assert.equal(trimmedClip.clips[0]?.gapBeforeMs, 50);
+  assert.equal(applyClipPatch(parsed.project, { id: "missing", gain: 2 }), undefined);
+});
+
+test("an audio track parses and does not extend the story", () => {
+  const parsed = parseProject(`
+${reel}
+  - id: bed
+    kind: audio
+    clips:
+      - id: music
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 8000
+        gain: 0.4
+`);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(parsed.project.tracks[1]?.kind, "audio");
+  assert.equal(timelineDurationMs(parsed.project), 2700);
 });
 
 test("parse reports invalid YAML", () => {

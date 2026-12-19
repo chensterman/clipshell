@@ -31,7 +31,7 @@ export function Frame(props: {
   }, []);
   const inGap = clip ? playheadMs < clip.contentInMs : true;
   const crop = clip && !inGap ? cropAt(clip, playheadMs) : null;
-  const sourceT = clip && !inGap ? clip.srcInMs + (playheadMs - clip.contentInMs) : 0;
+  const sourceT = clip && !inGap ? clip.srcInMs + (playheadMs - clip.contentInMs) * (clip.speed || 1) : 0;
   const blurPx = screenHeight > 0 ? Math.max(1, Math.min(40, Math.round((props.blurStrength * screenHeight) / props.size[1]))) : 8;
   const [openFace, setOpenFace] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);

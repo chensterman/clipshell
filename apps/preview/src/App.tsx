@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Frame, frameStyle } from "./Frame.tsx";
 import { Timeline } from "./Timeline.tsx";
-import { clipAt, clock, engagedFaces, type CaptionStyle, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
+import { clipAt, clock, engagedFaces, sourceSeconds, timelineFromSource, type CaptionStyle, type PreviewClip, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
 
 export function App() {
   const [model, setModel] = useState<PreviewModel | null>(null);
@@ -9,6 +9,8 @@ export function App() {
   const [session, setSession] = useState<Session>({ playheadMs: 0, selection: null });
   const [playing, setPlaying] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const bedRef = useRef<HTMLAudioElement>(null);
+  const graph = useRef<{ ctx: AudioContext; videoGain: GainNode; bedGain: GainNode } | null>(null);
   const playerRef = useRef<HTMLDivElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const playingRef = useRef(false);
@@ -74,6 +76,12 @@ export function App() {
       }
       pendingSeek.current = null;
       const clip = clipAt(model.clips, current.playheadMs);
+      const sound = graph.current;
+      if (video && clip && sound) {
+        video.playbackRate = clip.speed || 1;
+        sound.videoGain.gain.value = clip.gain;
+      }
+      syncBed(model.audio, current.playheadMs, playingRef.current);
       if (!video || !clip) {
         setPlaying(false);
         commitRef.current({ ...current, playheadMs: model.durationMs }, true);
@@ -83,11 +91,11 @@ export function App() {
       if (current.playheadMs < clip.contentInMs) {
         nextMs = Math.min(clip.contentInMs, Math.round(current.playheadMs + delta));
         if (nextMs >= clip.contentInMs) {
-          video.currentTime = clip.srcInMs / 1000;
+          video.currentTime = sourceSeconds(clip, nextMs);
           void video.play().catch(() => setPlaying(false));
         }
       } else if (!video.paused) {
-        const timeline = clip.contentInMs + video.currentTime * 1000 - clip.srcInMs;
+        const timeline = timelineFromSource(clip, video.currentTime);
         if (timeline >= clip.timelineOutMs - 40) {
           const next = model.clips.find((item) => item.timelineInMs >= clip.timelineOutMs - 1);
           if (!next) {
@@ -97,7 +105,7 @@ export function App() {
             return;
           }
           if (next.contentInMs <= clip.timelineOutMs + 1) {
-            video.currentTime = next.srcInMs / 1000;
+            video.currentTime = sourceSeconds(next, next.contentInMs);
             nextMs = next.contentInMs;
           } else {
             video.pause();
@@ -127,7 +135,7 @@ export function App() {
     const video = videoRef.current;
     const clip = model ? clipAt(model.clips, session.playheadMs) : undefined;
     if (!video || !clip || playing || session.playheadMs < clip.contentInMs) return;
-    const target = (clip.srcInMs + session.playheadMs - clip.contentInMs) / 1000;
+    const target = sourceSeconds(clip, session.playheadMs);
     if (Number.isFinite(target) && Math.abs(video.currentTime - target) > 0.08) video.currentTime = target;
   }, [session.playheadMs, playing, model]);
 
@@ -155,7 +163,7 @@ export function App() {
     if (!video || !currentModel || !playingRef.current) return;
     const clip = clipAt(currentModel.clips, playheadMs);
     if (!clip || playheadMs < clip.contentInMs) return;
-    const target = (clip.srcInMs + playheadMs - clip.contentInMs) / 1000;
+    const target = sourceSeconds(clip, playheadMs);
     pendingSeek.current = { target, until: performance.now() + 400 };
     video.currentTime = target;
   }
@@ -165,6 +173,7 @@ export function App() {
     if (!model) return;
     if (playing) {
       video?.pause();
+      bedRef.current?.pause();
       setPlaying(false);
       commit(sessionRef.current, true);
       return;
@@ -174,10 +183,17 @@ export function App() {
     if (atEnd) commit({ ...session, playheadMs: 0 }, true);
     const clip = clipAt(model.clips, playheadMs);
     if (video && clip && playheadMs >= clip.contentInMs) {
-      const target = (clip.srcInMs + playheadMs - clip.contentInMs) / 1000;
+      const target = sourceSeconds(clip, playheadMs);
+      video.playbackRate = clip.speed || 1;
+      const sound = ensureGraph();
+      if (sound) {
+        sound.videoGain.gain.value = clip.gain;
+        void sound.ctx.resume();
+      }
       const needsSeek = Math.abs(video.currentTime - target) > 0.05;
       // play() has to start in the click. Awaiting the seek first drops the
       // user gesture, and the browser then refuses playback with sound.
+      syncBed(model.audio ?? [], playheadMs, true);
       const started = video.play();
       if (needsSeek) video.currentTime = target;
       try {
@@ -188,6 +204,58 @@ export function App() {
       }
     }
     setPlaying(true);
+  }
+
+  function ensureGraph(): { ctx: AudioContext; videoGain: GainNode; bedGain: GainNode } | null {
+    if (graph.current) return graph.current;
+    const video = videoRef.current;
+    if (!video) return null;
+    const ctx = new AudioContext();
+    const videoGain = ctx.createGain();
+    ctx.createMediaElementSource(video).connect(videoGain).connect(ctx.destination);
+    const bedGain = ctx.createGain();
+    const bed = bedRef.current;
+    if (bed) ctx.createMediaElementSource(bed).connect(bedGain).connect(ctx.destination);
+    graph.current = { ctx, videoGain, bedGain };
+    return graph.current;
+  }
+
+  function syncBed(audio: PreviewClip[], playheadMs: number, active: boolean) {
+    const bed = bedRef.current;
+    const sound = graph.current;
+    if (!bed) return;
+    const clip = audio.find((item) => playheadMs >= item.contentInMs && playheadMs < item.timelineOutMs);
+    if (!active || !clip) {
+      if (!bed.paused) bed.pause();
+      return;
+    }
+    if (bed.dataset.clip !== clip.id || bed.src !== new URL(clip.mediaUrl, window.location.href).href) {
+      bed.src = clip.mediaUrl;
+      bed.dataset.clip = clip.id;
+    }
+    bed.playbackRate = clip.speed || 1;
+    if (sound) sound.bedGain.gain.value = clip.gain;
+    const target = sourceSeconds(clip, playheadMs);
+    if (Math.abs(bed.currentTime - target) > 0.25) bed.currentTime = target;
+    if (bed.paused) void bed.play().catch(() => {});
+  }
+
+  function saveClip(patch: { id: string; srcInMs?: number; srcOutMs?: number; gapBeforeMs?: number; gain?: number; speed?: number }) {
+    setModel((current) => {
+      if (!current) return current;
+      const apply = (clip: PreviewClip) => clip.id === patch.id ? { ...clip, ...patch } : clip;
+      return { ...current, clips: current.clips.map(apply), audio: current.audio.map(apply) };
+    });
+    void fetch("/api/clip", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).then((response) => {
+      if (!response.ok) return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
+      return null;
+    }).then((body) => {
+      if (body?.clips) setModel(body);
+    }).catch(() => {});
   }
 
   function saveFaceRole(face: string, role: "blur" | "keep") {
@@ -270,6 +338,7 @@ export function App() {
         </section>
         <section className="stage-center">
           <div className="player" ref={playerRef} style={frameStyle(model.size)}>
+            <audio ref={bedRef} preload="auto" />
             <Frame
               videoRef={videoRef}
               clip={clip}
@@ -317,9 +386,11 @@ export function App() {
         clips={model.clips}
         lines={hasCaptions ? model.lines : []}
         faces={faces}
+        audio={model.audio ?? []}
         selection={selection}
+        onClip={saveClip}
         onSeek={(ms) => movePlayhead(ms, session.selection ?? null, false)}
-        onRange={(t0, t1, ms) => movePlayhead(ms, { kind: "range", t0, t1, clipId: clip?.id }, false)}
+        onRange={(t0, t1, ms, clipId) => movePlayhead(ms, { kind: "range", t0, t1, clipId: clipId ?? clip?.id }, false)}
         onWord={(lineId, word, t0, t1) => movePlayhead(t0, { kind: "word", lineId, word, t0, t1 }, true)}
         onFace={(face, t0, t1) => movePlayhead(t0, { kind: "face", face: face.id, assetId: face.assetId, t0, t1 }, true)}
       />

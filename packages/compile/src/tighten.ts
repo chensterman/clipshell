@@ -39,6 +39,8 @@ export function tightenProject(
         srcInMs: piece.t0,
         srcOutMs: piece.t1,
         gapBeforeMs: clips.length === 0 ? clip.gapBeforeMs : 0,
+        gain: clip.gain,
+        speed: clip.speed,
         ...(clip.reframe ? { reframe: clip.reframe } : {}),
       });
     });

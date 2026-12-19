@@ -1,4 +1,4 @@
-import { isVideoTrack, timelineDurationMs, type Issue, type Project } from "@clipshell/schema";
+import { isAudioTrack, isVideoTrack, timelineDurationMs, type Issue, type Project } from "@clipshell/schema";
 import { facePolicy, parseFaceRef, trackOverlaps, type FaceIndex } from "./faces.ts";
 import { resolveInside } from "./paths.ts";
 
@@ -25,6 +25,12 @@ export function checkProject(
     issues.push({
       code: "track_count",
       message: "A reel has one caption track.",
+    });
+  }
+  if (project.tracks.filter(isAudioTrack).length > 1) {
+    issues.push({
+      code: "track_count",
+      message: "A reel has one audio track.",
     });
   }
 
@@ -117,11 +123,17 @@ export function checkProject(
               assetId: clip.asset,
               message: `Missing media file ${asset.src}.`,
             });
-          } else if (facts.hasVideo === false) {
+          } else if (track.kind === "video" && facts.hasVideo === false) {
             issues.push({
               code: "asset_no_video",
               assetId: clip.asset,
               message: `${clip.asset} has no video stream.`,
+            });
+          } else if (track.kind === "audio" && facts.hasAudio === false) {
+            issues.push({
+              code: "asset_no_audio",
+              assetId: clip.asset,
+              message: `${clip.asset} has no audio stream.`,
             });
           }
         }

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isVideoTrack, timelineDurationMs, type Clip, type Project } from "@clipshell/schema";
+import { clipContentMs, isAudioTrack, isVideoTrack, timelineDurationMs, type Clip, type Project } from "@clipshell/schema";
 import { blurRadius, facePolicy, followPlan, parseFaceRef, type FaceIndex, type FollowPlan } from "./faces.ts";
 import { resolveInside } from "./paths.ts";
 
@@ -64,45 +64,55 @@ export function planRender(input: PlanInput): RenderPlan {
   const track = input.project.tracks.find(isVideoTrack);
   if (!track) throw new Error("Project has no video track.");
 
+  const audioTrack = input.project.tracks.find(isAudioTrack);
   const inputOrder: string[] = [];
   const inputIndex = new Map<string, number>();
+  const remember = (assetId: string) => {
+    if (inputIndex.has(assetId)) return;
+    inputIndex.set(assetId, inputOrder.length);
+    inputOrder.push(assetId);
+  };
+  for (const clip of track.clips) remember(clip.asset);
+  for (const clip of audioTrack?.clips ?? []) remember(clip.asset);
+
+  const videoUses = new Map<string, number>();
+  const audioUses = new Map<string, number>();
   for (const clip of track.clips) {
-    if (!inputIndex.has(clip.asset)) {
-      inputIndex.set(clip.asset, inputOrder.length);
-      inputOrder.push(clip.asset);
-    }
+    videoUses.set(clip.asset, (videoUses.get(clip.asset) ?? 0) + 1);
+    if (input.hasAudio[clip.asset]) audioUses.set(clip.asset, (audioUses.get(clip.asset) ?? 0) + 1);
+  }
+  for (const clip of audioTrack?.clips ?? []) {
+    audioUses.set(clip.asset, (audioUses.get(clip.asset) ?? 0) + 1);
   }
 
-  const useCount = new Map<string, number>();
-  for (const clip of track.clips) {
-    useCount.set(clip.asset, (useCount.get(clip.asset) ?? 0) + 1);
-  }
-
-  const anyAudio = track.clips.some((clip) => input.hasAudio[clip.asset]);
+  const anyAudio = track.clips.some((clip) => input.hasAudio[clip.asset]) || (audioTrack?.clips.length ?? 0) > 0;
   const { width, height } = outputSize(input.project, input.profile);
   const filters: string[] = [];
-  const cursor = new Map<string, number>();
+  const videoCursor = new Map<string, number>();
+  const audioCursor = new Map<string, number>();
 
   for (const assetId of inputOrder) {
     const index = inputIndex.get(assetId) ?? 0;
-    const count = useCount.get(assetId) ?? 1;
-    cursor.set(assetId, 0);
-    if (count <= 1) continue;
-    const videoOuts = Array.from({ length: count }, (_, slot) => `[i${index}v${slot}]`).join("");
-    filters.push(`[${index}:v]split=${count}${videoOuts}`);
-    if (input.hasAudio[assetId]) {
-      const audioOuts = Array.from({ length: count }, (_, slot) => `[i${index}a${slot}]`).join("");
-      filters.push(`[${index}:a]asplit=${count}${audioOuts}`);
+    videoCursor.set(assetId, 0);
+    audioCursor.set(assetId, 0);
+    const videos = videoUses.get(assetId) ?? 0;
+    const audios = audioUses.get(assetId) ?? 0;
+    if (videos > 1) {
+      const videoOuts = Array.from({ length: videos }, (_, slot) => `[i${index}v${slot}]`).join("");
+      filters.push(`[${index}:v]split=${videos}${videoOuts}`);
+    }
+    if (audios > 1) {
+      const audioOuts = Array.from({ length: audios }, (_, slot) => `[i${index}a${slot}]`).join("");
+      filters.push(`[${index}:a]asplit=${audios}${audioOuts}`);
     }
   }
 
   const concatPads: string[] = [];
   for (const [clipIndex, clip] of track.clips.entries()) {
     const index = inputIndex.get(clip.asset) ?? 0;
-    const count = useCount.get(clip.asset) ?? 1;
-    const slot = cursor.get(clip.asset) ?? 0;
-    cursor.set(clip.asset, slot + 1);
-    const videoSrc = count > 1 ? `[i${index}v${slot}]` : `[${index}:v]`;
+    const videoSlot = videoCursor.get(clip.asset) ?? 0;
+    videoCursor.set(clip.asset, videoSlot + 1);
+    const videoSrc = (videoUses.get(clip.asset) ?? 0) > 1 ? `[i${index}v${videoSlot}]` : `[${index}:v]`;
     const follow = followFor(clip, input.faces, { width, height });
     const videoChain = [
       `${videoSrc}trim=start=${seconds(clip.srcInMs)}:end=${seconds(clip.srcOutMs)}`,
@@ -117,6 +127,7 @@ export function planRender(input: PlanInput): RenderPlan {
       "setsar=1",
       "format=yuv420p",
     ];
+    if (clip.speed !== 1) videoChain.push(`setpts=PTS/${clip.speed}`);
     if (clip.gapBeforeMs > 0) {
       videoChain.push(`tpad=start_mode=add:start_duration=${seconds(clip.gapBeforeMs)}:color=black`);
     }
@@ -124,17 +135,20 @@ export function planRender(input: PlanInput): RenderPlan {
 
     if (anyAudio) {
       if (input.hasAudio[clip.asset]) {
-        const audioSrc = count > 1 ? `[i${index}a${slot}]` : `[${index}:a]`;
+        const audioSlot = audioCursor.get(clip.asset) ?? 0;
+        audioCursor.set(clip.asset, audioSlot + 1);
+        const audioSrc = (audioUses.get(clip.asset) ?? 0) > 1 ? `[i${index}a${audioSlot}]` : `[${index}:a]`;
         const audioChain = [
           `${audioSrc}atrim=start=${seconds(clip.srcInMs)}:end=${seconds(clip.srcOutMs)}`,
           "asetpts=PTS-STARTPTS",
+          ...pace(clip),
           "aresample=48000",
           "aformat=sample_fmts=fltp:channel_layouts=stereo",
         ];
         if (clip.gapBeforeMs > 0) audioChain.push(`adelay=${clip.gapBeforeMs}:all=1`);
         filters.push(`${audioChain.join(",")}[a${clipIndex}]`);
       } else {
-        const duration = clip.gapBeforeMs + (clip.srcOutMs - clip.srcInMs);
+        const duration = clip.gapBeforeMs + clipContentMs(clip);
         filters.push(
           `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=${seconds(duration)},asetpts=PTS-STARTPTS[a${clipIndex}]`,
         );
@@ -150,6 +164,32 @@ export function planRender(input: PlanInput): RenderPlan {
     filters.push(`${concatPads.join("")}concat=n=${clipCount}:v=1:a=1[v][a]`);
   } else {
     filters.push(`${concatPads.join("")}concat=n=${clipCount}:v=1:a=0[v]`);
+  }
+  let audioLabel = "[a]";
+  const beds = audioTrack?.clips ?? [];
+  if (beds.length > 0) {
+    let cursor = 0;
+    beds.forEach((clip, bedIndex) => {
+      cursor += clip.gapBeforeMs;
+      const start = cursor;
+      cursor += clipContentMs(clip);
+      const index = inputIndex.get(clip.asset) ?? 0;
+      const audioSlot = audioCursor.get(clip.asset) ?? 0;
+      audioCursor.set(clip.asset, audioSlot + 1);
+      const audioSrc = (audioUses.get(clip.asset) ?? 0) > 1 ? `[i${index}a${audioSlot}]` : `[${index}:a]`;
+      const chain = [
+        `${audioSrc}atrim=start=${seconds(clip.srcInMs)}:end=${seconds(clip.srcOutMs)}`,
+        "asetpts=PTS-STARTPTS",
+        ...pace(clip),
+        "aresample=48000",
+        "aformat=sample_fmts=fltp:channel_layouts=stereo",
+      ];
+      if (start > 0) chain.push(`adelay=${start}:all=1`);
+      filters.push(`${chain.join(",")}[bed${bedIndex}]`);
+    });
+    const mix = ["[a]", ...beds.map((_, index) => `[bed${index}]`)].join("");
+    filters.push(`${mix}amix=inputs=${beds.length + 1}:duration=first:normalize=0[amix]`);
+    audioLabel = "[amix]";
   }
   let videoLabel = "[v]";
   if (input.maskPath) {
@@ -192,7 +232,7 @@ export function planRender(input: PlanInput): RenderPlan {
     );
   }
   args.push("-filter_complex", filters.join(";"), "-map", videoLabel);
-  if (anyAudio) args.push("-map", "[a]");
+  if (anyAudio) args.push("-map", audioLabel);
   args.push("-r", String(input.project.fps));
 
   if (input.videoEncoder === "h264_videotoolbox") {
@@ -212,6 +252,13 @@ export function planRender(input: PlanInput): RenderPlan {
     height,
     outputPath: path.relative(input.projectDir, outputAbs),
   };
+}
+
+function pace(clip: Clip): string[] {
+  const filters: string[] = [];
+  if (clip.speed !== 1) filters.push(`atempo=${clip.speed}`);
+  if (clip.gain !== 1) filters.push(`volume=${clip.gain}`);
+  return filters;
 }
 
 function followFor(clip: Clip, faces: Record<string, FaceIndex> | undefined, output: { width: number; height: number }): FollowPlan | undefined {

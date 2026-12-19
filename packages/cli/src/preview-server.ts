@@ -7,8 +7,9 @@ import { fileURLToPath } from "node:url";
 import { probeMedia } from "./media.ts";
 import { buildPreviewModel, type PreviewModel } from "./preview-model.ts";
 import { faceIndexRel, readFaceFile } from "./faces-media.ts";
-import { resolveInside, type AssetFacts, type FaceIndex } from "@clipshell/compile";
-import { applyCaptionStyle, captionStyleSchema, parseProject, setFaceRole, writeProject, type Project } from "@clipshell/schema";
+import { resolveInside, withCaptions, wordIndexSchema, type AssetFacts, type FaceIndex, type WordIndex } from "@clipshell/compile";
+import { applyCaptionStyle, applyClipPatch, captionStyleSchema, isVideoTrack, parseProject, setFaceRole, writeProject, type Project } from "@clipshell/schema";
+import { wordIndexRel } from "./index-media.ts";
 import { z } from "zod";
 
 const sessionSchema = z.object({
@@ -155,6 +156,53 @@ async function handle(
     sendJson(res, 200, { ok: true });
     return;
   }
+  if (req.method === "PUT" && url.pathname === "/api/clip") {
+    const body = await readBody(req);
+    let json: { id?: unknown; srcInMs?: unknown; srcOutMs?: unknown; gapBeforeMs?: unknown; gain?: unknown; speed?: unknown };
+    try {
+      json = JSON.parse(body) as typeof json;
+    } catch {
+      sendJson(res, 400, { ok: false, message: "Clip edit was not valid JSON." });
+      return;
+    }
+    if (typeof json.id !== "string") {
+      sendJson(res, 400, { ok: false, message: "Clip edit needs a clip id." });
+      return;
+    }
+    const project = await loadProject(io.file);
+    const clip = project?.tracks.flatMap((track) => (track.kind === "caption" ? [] : track.clips)).find((item) => item.id === json.id);
+    if (!project || !clip) {
+      sendJson(res, 400, { ok: false, message: "That clip id is not on this reel." });
+      return;
+    }
+    let sourceDurationMs: number | undefined;
+    if (typeof json.srcInMs === "number" || typeof json.srcOutMs === "number") {
+      const src = project.assets[clip.asset]?.src;
+      const abs = src ? resolveInside(io.projectDir, src) : null;
+      if (abs) {
+        const probe = await probeMedia(abs);
+        sourceDurationMs = probe.durationMs;
+      }
+    }
+    const next = applyClipPatch(project, {
+      id: json.id,
+      srcInMs: typeof json.srcInMs === "number" ? json.srcInMs : undefined,
+      srcOutMs: typeof json.srcOutMs === "number" ? json.srcOutMs : undefined,
+      gapBeforeMs: typeof json.gapBeforeMs === "number" ? json.gapBeforeMs : undefined,
+      gain: typeof json.gain === "number" ? json.gain : undefined,
+      speed: typeof json.speed === "number" ? json.speed : undefined,
+      sourceDurationMs,
+    });
+    if (!next) {
+      sendJson(res, 400, { ok: false, message: "That trim leaves nothing to play." });
+      return;
+    }
+    const timing = typeof json.speed === "number" || typeof json.srcInMs === "number" || typeof json.srcOutMs === "number" || typeof json.gapBeforeMs === "number";
+    const retimed = timing ? await captionsForSpeed(next, io.projectDir) : next;
+    await writeFile(io.file, writeProject(retimed));
+    sendJson(res, 200, { ok: true });
+    return;
+  }
   if (req.method === "PUT" && url.pathname === "/api/session") {
     const body = await readBody(req);
     const parsed = sessionSchema.safeParse(JSON.parse(body));
@@ -230,6 +278,23 @@ async function loadModel(io: Io): Promise<PreviewModel | null> {
     sources,
     facts,
   });
+}
+
+/** Place caption words on the timeline again after a clip's speed or source range changes. */
+async function captionsForSpeed(project: Project, projectDir: string): Promise<Project> {
+  if (!project.tracks.some((track) => track.kind === "caption")) return project;
+  const indexes: Record<string, WordIndex> = {};
+  for (const clip of project.tracks.find(isVideoTrack)?.clips ?? []) {
+    if (indexes[clip.asset]) continue;
+    const indexPath = resolveInside(projectDir, wordIndexRel(clip.asset));
+    if (!indexPath) return project;
+    try {
+      indexes[clip.asset] = wordIndexSchema.parse(JSON.parse(await readFile(indexPath, "utf8")));
+    } catch {
+      return project;
+    }
+  }
+  return withCaptions(project, indexes);
 }
 
 async function loadProject(file: string): Promise<Project | null> {

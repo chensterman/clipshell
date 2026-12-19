@@ -12,6 +12,9 @@ export type PreviewClip = {
   timelineOutMs: number;
   srcInMs: number;
   srcOutMs: number;
+  gain: number;
+  speed: number;
+  sourceDurationMs: number;
   mediaUrl: string;
   sourceWidth: number;
   sourceHeight: number;
@@ -52,6 +55,7 @@ export type PreviewModel = {
   size: [number, number];
   issues: { code: string; message: string }[];
   clips: PreviewClip[];
+  audio: PreviewClip[];
   lines: PreviewLine[];
   faces: PreviewFace[];
   caption: CaptionStyle | null;
@@ -87,6 +91,17 @@ export function clipAt(clips: PreviewClip[], ms: number): PreviewClip | undefine
   return clips.find((clip) => ms >= clip.timelineInMs && ms < clip.timelineOutMs) ?? clips[clips.length - 1];
 }
 
+/** Timeline position to a source second. Speed 2 covers twice as much source per second of timeline. */
+export function sourceSeconds(clip: PreviewClip, playheadMs: number): number {
+  const speed = clip.speed || 1;
+  return (clip.srcInMs + Math.max(0, playheadMs - clip.contentInMs) * speed) / 1000;
+}
+
+export function timelineFromSource(clip: PreviewClip, currentTimeSec: number): number {
+  const speed = clip.speed || 1;
+  return clip.contentInMs + (currentTimeSec * 1000 - clip.srcInMs) / speed;
+}
+
 /** A face is on screen only when the project names it. An index alone does not. */
 export function engagedFaces(faces: PreviewFace[]): PreviewFace[] {
   return faces.filter((face) => face.role !== "open" || face.following);
@@ -98,7 +113,7 @@ export function faceSpans(face: PreviewFace, clips: PreviewClip[], durationMs: n
   for (const sample of face.samples) {
     for (const clip of clips) {
       if (clip.asset !== face.assetId || sample.t < clip.srcInMs || sample.t >= clip.srcOutMs) continue;
-      points.push(clip.contentInMs + (sample.t - clip.srcInMs));
+      points.push(clip.contentInMs + (sample.t - clip.srcInMs) / (clip.speed || 1));
     }
   }
   points.sort((a, b) => a - b);
@@ -120,7 +135,7 @@ export function cropAt(clip: PreviewClip, playheadMs: number): { x: number; y: n
   const crop = clip.crop;
   const first = crop?.keys[0];
   if (!crop || !first) return null;
-  const local = playheadMs - clip.contentInMs;
+  const local = (playheadMs - clip.contentInMs) * (clip.speed || 1);
   let chosen = first;
   for (const key of crop.keys) {
     if (key.tMs <= local) chosen = key;

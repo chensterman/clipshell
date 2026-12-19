@@ -125,6 +125,78 @@ test("render plan splits one source into two hard cuts and center-crops to 9:16"
   assert.equal(plan.args.filter((arg) => arg === "-i").length, 1);
 });
 
+test("speed and gain change the filters, and an audio track mixes under the picture", () => {
+  const reel = project(`
+assets:
+  talk:
+    src: media/talk.mp4
+  song:
+    src: media/song.wav
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 2000
+        speed: 2
+        gain: 1.5
+  - id: bed
+    kind: audio
+    clips:
+      - id: music
+        asset: song
+        srcInMs: 0
+        srcOutMs: 4000
+        gain: 0.5
+`);
+  const issues = checkProject(reel, {
+    projectDir: root,
+    facts: {
+      talk: { exists: true, durationMs: 4000, hasVideo: true, hasAudio: true },
+      song: { exists: true, durationMs: 8000, hasVideo: false, hasAudio: true },
+    },
+  });
+  assert.deepEqual(issues, []);
+  const plan = planRender({
+    project: reel,
+    projectDir: root,
+    hasAudio: { talk: true, song: true },
+    profile: "final",
+    outputPath: "renders/final.mp4",
+    videoEncoder: "libx264",
+  });
+  const filter = filterOf(plan.args);
+  assert.match(filter, /setpts=PTS\/2/);
+  assert.match(filter, /atempo=2/);
+  assert.match(filter, /volume=1\.5/);
+  assert.match(filter, /volume=0\.5/);
+  assert.match(filter, /amix=inputs=2:duration=first:normalize=0/);
+  assert.equal(plan.durationMs, 1000);
+});
+
+test("an audio-only file is rejected on the video track", () => {
+  const reel = project(`
+assets:
+  song:
+    src: media/song.wav
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: song
+        srcInMs: 0
+        srcOutMs: 1000
+`);
+  const issues = checkProject(reel, {
+    projectDir: root,
+    facts: { song: { exists: true, durationMs: 8000, hasVideo: false, hasAudio: true } },
+  });
+  assert.equal(issues.some((issue) => issue.code === "asset_no_video"), true);
+});
+
 test("preview is half resolution and a second asset is a second input", () => {
   const reel = project(`
 assets:

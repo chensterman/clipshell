@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { videoTrack, type Clip, type Project } from "@clipshell/schema";
+import { clipContentMs, videoTrack, type Clip, type Project } from "@clipshell/schema";
 
 export const faceSampleSchema = z.object({
   t: z.number().int().nonnegative(),
@@ -269,13 +269,13 @@ export function maskLayout(input: {
     const gap = frameCount(clip.gapBeforeMs, input.project.fps);
     for (let index = 0; index < gap; index += 1) frames.push([]);
     const faceIndex = input.faces[clip.asset];
-    const count = frameCount(clip.srcOutMs - clip.srcInMs, input.project.fps);
+    const count = frameCount(clipContentMs(clip), input.project.fps);
     const follow = faceIndex && clip.reframe ? planFor(clip, faceIndex, output) : undefined;
     const cover = faceIndex
       ? coverCrop({ width: faceIndex.width, height: faceIndex.height }, output)
       : undefined;
     for (let index = 0; index < count; index += 1) {
-      const tMs = (index * 1000) / input.project.fps;
+      const tMs = ((index * 1000) / input.project.fps) * clip.speed;
       const crop = follow ? windowAt(follow, tMs) : cover;
       if (!faceIndex || !crop) {
         frames.push([]);

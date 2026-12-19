@@ -94,6 +94,35 @@ tracks:
   assert.equal(timelineDurationMs(next), 2000);
 });
 
+test("captions land at half the source time when the clip plays at double speed", () => {
+  const project = projectOf(`
+assets:
+  talk:
+    src: media/talk.mp4
+tracks:
+  - id: story
+    kind: video
+    clips:
+      - id: c1
+        asset: talk
+        srcInMs: 0
+        srcOutMs: 2000
+        speed: 2
+`);
+  const index: WordIndex = {
+    assetId: "talk",
+    durationMs: 2000,
+    words: [{ t0: 1000, t1: 1200, w: "fast" }],
+    silences: [],
+  };
+  const next = withCaptions(project, { talk: index });
+  const captions = next.tracks.find((track) => track.kind === "caption");
+  if (captions?.kind !== "caption") throw new Error("missing captions");
+  assert.equal(captions.lines[0]?.words[0]?.t0, 500);
+  assert.equal(captions.lines[0]?.words[0]?.t1, 600);
+  assert.equal(timelineDurationMs(next), 1000);
+});
+
 test("tighten drops a long silence and a filler, then captions skip that span", () => {
   const project = projectOf(talk);
   const index: WordIndex = {

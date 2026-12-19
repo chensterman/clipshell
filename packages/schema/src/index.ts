@@ -17,6 +17,8 @@ export const clipSchema = z.object({
   srcInMs: z.number().int().nonnegative(),
   srcOutMs: z.number().int().positive(),
   gapBeforeMs: z.number().int().nonnegative().default(0),
+  gain: z.number().min(0).max(4).default(1),
+  speed: z.number().min(0.5).max(2).default(1),
   reframe: reframeSchema.optional(),
 });
 
@@ -44,7 +46,13 @@ export const captionTrackSchema = z.object({
   lines: z.array(captionLineSchema),
 });
 
-export const trackSchema = z.discriminatedUnion("kind", [videoTrackSchema, captionTrackSchema]);
+export const audioTrackSchema = z.object({
+  id: z.string().min(1),
+  kind: z.literal("audio"),
+  clips: z.array(clipSchema),
+});
+
+export const trackSchema = z.discriminatedUnion("kind", [videoTrackSchema, captionTrackSchema, audioTrackSchema]);
 
 export const blurFacesEffectSchema = z.object({
   kind: z.literal("blur_faces"),
@@ -100,6 +108,7 @@ export type CaptionWord = z.infer<typeof captionWordSchema>;
 export type CaptionLine = z.infer<typeof captionLineSchema>;
 export type VideoTrack = z.infer<typeof videoTrackSchema>;
 export type CaptionTrack = z.infer<typeof captionTrackSchema>;
+export type AudioTrack = z.infer<typeof audioTrackSchema>;
 export type Track = z.infer<typeof trackSchema>;
 export type Reframe = z.infer<typeof reframeSchema>;
 export type Effect = z.infer<typeof effectSchema>;
@@ -110,6 +119,10 @@ export function isVideoTrack(track: Track): track is VideoTrack {
 
 export function isCaptionTrack(track: Track): track is CaptionTrack {
   return track.kind === "caption";
+}
+
+export function isAudioTrack(track: Track): track is AudioTrack {
+  return track.kind === "audio";
 }
 
 export function videoTrack(project: Project): VideoTrack | undefined {
@@ -130,11 +143,16 @@ export function clipSpanMs(clip: Clip): number {
   return clip.srcOutMs - clip.srcInMs;
 }
 
-/** Story length, including gaps. Caption tracks sit on top and do not add time. */
+/** How long the clip lasts on the timeline. Speed 2 plays the source in half the time. */
+export function clipContentMs(clip: Clip): number {
+  return Math.max(1, Math.round(clipSpanMs(clip) / clip.speed));
+}
+
+/** Story length, including gaps. Caption and audio tracks sit on top and do not add time. */
 export function timelineDurationMs(project: Project): number {
   const story = videoTrack(project);
   if (!story) return 0;
-  return story.clips.reduce((sum, clip) => sum + clip.gapBeforeMs + clipSpanMs(clip), 0);
+  return story.clips.reduce((sum, clip) => sum + clip.gapBeforeMs + clipContentMs(clip), 0);
 }
 
 export function writeProject(project: Project): string {
@@ -159,6 +177,58 @@ export function setFaceRole(project: Project, face: string, role: "blur" | "keep
   if (blur.length > 0) effects.push({ kind: "blur_faces", tracks: blur, strength });
   if (keep.length > 0) effects.push({ kind: "keep_faces", tracks: keep });
   return { ...project, effects };
+}
+
+const MIN_CLIP_MS = 100;
+
+export type ClipPatch = {
+  id: string;
+  srcInMs?: number;
+  srcOutMs?: number;
+  gapBeforeMs?: number;
+  gain?: number;
+  speed?: number;
+  sourceDurationMs?: number;
+};
+
+/** Trim a clip or set its gain and speed. Returns undefined when the id is missing or the range is empty. */
+export function applyClipPatch(project: Project, patch: ClipPatch): Project | undefined {
+  let found = false;
+  const tracks = project.tracks.map((track) => {
+    if (track.kind === "caption") return track;
+    return {
+      ...track,
+      clips: track.clips.map((clip) => {
+        if (clip.id !== patch.id) return clip;
+        found = true;
+        const next = trimmed(clip, patch);
+        const gapBeforeMs = patch.gapBeforeMs == null ? clip.gapBeforeMs : Math.max(0, Math.round(patch.gapBeforeMs));
+        return { ...clip, ...next, gapBeforeMs };
+      }),
+    };
+  });
+  if (!found) return undefined;
+  const next = { ...project, tracks };
+  const clip = next.tracks.flatMap((track) => (track.kind === "caption" ? [] : track.clips)).find((item) => item.id === patch.id);
+  if (!clip || clip.srcOutMs - clip.srcInMs < MIN_CLIP_MS) return undefined;
+  return next;
+}
+
+function trimmed(clip: Clip, patch: ClipPatch): Pick<Clip, "srcInMs" | "srcOutMs" | "gain" | "speed"> {
+  let srcIn = patch.srcInMs ?? clip.srcInMs;
+  let srcOut = patch.srcOutMs ?? clip.srcOutMs;
+  const limit = patch.sourceDurationMs;
+  srcIn = Math.max(0, Math.round(srcIn));
+  srcOut = Math.max(srcIn + MIN_CLIP_MS, Math.round(srcOut));
+  if (limit != null) {
+    const duration = Math.max(MIN_CLIP_MS, Math.round(limit));
+    srcOut = Math.min(srcOut, duration);
+    srcIn = Math.min(srcIn, srcOut - MIN_CLIP_MS);
+    srcIn = Math.max(0, srcIn);
+  }
+  const gain = patch.gain == null ? clip.gain : Math.min(4, Math.max(0, patch.gain));
+  const speed = patch.speed == null ? clip.speed : Math.min(2, Math.max(0.5, patch.speed));
+  return { srcInMs: srcIn, srcOutMs: srcOut, gain, speed };
 }
 
 /** Replace the caption look. Returns undefined when the reel has no caption track. */
