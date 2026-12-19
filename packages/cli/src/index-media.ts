@@ -151,11 +151,13 @@ async function wavDuration(wav: string): Promise<number> {
 async function readCachedFaces(indexPath: string, mtimeMs: number, size: number): Promise<FaceIndex | undefined> {
   try {
     const parsed = faceIndexSchema.parse(JSON.parse(await readFile(indexPath, "utf8")));
-    if (parsed.sourceMtimeMs === Math.round(mtimeMs) && parsed.sourceSize === size) return parsed;
+    if (parsed.sourceMtimeMs !== Math.round(mtimeMs) || parsed.sourceSize !== size) return undefined;
+    const samples = parsed.tracks.flatMap((track) => track.samples);
+    if (samples.length > 0 && samples.every((sample) => !sample.contour)) return undefined;
+    return parsed;
   } catch {
     return undefined;
   }
-  return undefined;
 }
 
 async function writeFaceFile(indexPath: string, index: FaceIndex): Promise<void> {

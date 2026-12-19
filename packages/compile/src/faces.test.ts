@@ -66,9 +66,30 @@ test("follow crop sits on the face instead of the frame center", () => {
 });
 
 test("a listed blur paints the mask and an unlisted face does not", () => {
-  const mask = paintMask(20, 20, [{ x: 2, y: 2, w: 8, h: 8 }]);
+  const mask = paintMask(20, 20, [{ kind: "ellipse", x: 2, y: 2, w: 8, h: 8 }]);
   assert.equal(mask[5 * 20 + 6], 255);
   assert.equal(mask[0], 0);
+});
+
+test("a face contour paints the inside of the outline", () => {
+  const mask = paintMask(20, 20, [{
+    kind: "polygon",
+    points: [
+      { x: 4, y: 4 },
+      { x: 12, y: 4 },
+      { x: 12, y: 14 },
+      { x: 4, y: 14 },
+    ],
+  }]);
+  assert.equal(mask[8 * 20 + 8], 255);
+  assert.equal(mask[1 * 20 + 1], 0);
+});
+
+test("linked samples keep the face contour", () => {
+  const tracks = linkDetections([
+    { t: 0, boxes: [{ x: 0, y: 0, w: 40, h: 40, contour: [{ x: 4, y: 8 }, { x: 20, y: 30 }, { x: 36, y: 8 }] }] },
+  ]);
+  assert.equal(tracks[0]?.samples[0]?.contour?.length, 3);
 });
 
 test("check requires every visible face to be blurred or kept", () => {

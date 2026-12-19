@@ -38,6 +38,28 @@ export function Frame(props: {
   const boxes = clip && crop ? boxesFor(props.faces, clip.asset, sourceT, crop, props.selectedFace, blurPx) : [];
   const openBox = boxes.find((box) => box.id === openFace);
   const safe = safeBands(props.size);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const screen = screenRef.current;
+    const video = props.videoRef.current;
+    if (!canvas || !screen || !video || !clip || !crop || inGap) {
+      if (canvas) canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    const paint = () => paintBlur(canvas, screen, video, clip, crop, boxes, blurPx);
+    paint();
+    video.addEventListener("seeked", paint);
+    video.addEventListener("loadeddata", paint);
+    const observer = new ResizeObserver(paint);
+    observer.observe(screen);
+    return () => {
+      video.removeEventListener("seeked", paint);
+      video.removeEventListener("loadeddata", paint);
+      observer.disconnect();
+    };
+  }, [boxes, blurPx, clip, crop, inGap, playheadMs, props.videoRef]);
 
   return (
     <div className="phone">
@@ -52,7 +74,7 @@ export function Frame(props: {
             style={crop && clip.sourceWidth > 0 ? placed(clip, crop) : undefined}
           />
         ) : null}
-        {boxes.map((box) => box.blur ? <div key={`${box.id}-blur`} className="faceblur" style={box.blurStyle} /> : null)}
+        <canvas ref={canvasRef} className="faceblur-canvas" />
         {boxes.map((box) => (
           <div
             key={box.id}
@@ -165,8 +187,8 @@ function boxesFor(
   crop: { x: number; y: number; w: number; h: number },
   selectedFace: string | null,
   blurPx: number,
-): { id: string; role: "blur" | "keep" | "open"; selected: boolean; blur: boolean; low: boolean; style: CSSProperties; blurStyle: CSSProperties }[] {
-  const drawn: { id: string; role: "blur" | "keep" | "open"; selected: boolean; blur: boolean; low: boolean; style: CSSProperties; blurStyle: CSSProperties }[] = [];
+): { id: string; role: "blur" | "keep" | "open"; selected: boolean; blur: boolean; outline: boolean; low: boolean; style: CSSProperties; blurStyle: CSSProperties }[] {
+  const drawn: { id: string; role: "blur" | "keep" | "open"; selected: boolean; blur: boolean; outline: boolean; low: boolean; style: CSSProperties; blurStyle: CSSProperties }[] = [];
   for (const face of faces) {
     if (face.assetId !== assetId) continue;
     const sample = nearest(face.samples, sourceT);
@@ -175,23 +197,129 @@ function boxesFor(
     const top = ((sample.y - crop.y) / crop.h) * 100;
     const width = (sample.w / crop.w) * 100;
     const height = (sample.h / crop.h) * 100;
+    const outline = blurOutline(sample.contour, crop);
     drawn.push({
       id: face.id,
       role: face.role,
       selected: face.id === selectedFace,
       blur: face.role === "blur",
+      outline: outline != null,
       low: top > 55,
       style: { left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` },
-      blurStyle: {
-        left: `${left - width * 0.075}%`,
-        top: `${top - height * 0.075}%`,
-        width: `${width * 1.15}%`,
-        height: `${height * 1.15}%`,
-        ["--blur" as string]: `${blurPx}px`,
-      },
+      blurStyle: outline
+        ? { ...outline, ["--blur" as string]: `${blurPx}px` }
+        : {
+            left: `${left - width * 0.075}%`,
+            top: `${top - height * 0.075}%`,
+            width: `${width * 1.15}%`,
+            height: `${height * 1.15}%`,
+            ["--blur" as string]: `${blurPx}px`,
+          },
     });
   }
   return drawn;
+}
+
+function paintBlur(
+  canvas: HTMLCanvasElement,
+  screen: HTMLDivElement,
+  video: HTMLVideoElement,
+  clip: PreviewClip,
+  crop: { x: number; y: number; w: number; h: number },
+  boxes: { blur: boolean; outline: boolean; style: CSSProperties; blurStyle: CSSProperties }[],
+  blurPx: number,
+) {
+  const width = screen.clientWidth;
+  const height = screen.clientHeight;
+  if (width < 2 || height < 2 || video.readyState < 2) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const blurred = boxes.filter((box) => box.blur);
+  if (blurred.length === 0) return;
+
+  const soft = document.createElement("canvas");
+  soft.width = canvas.width;
+  soft.height = canvas.height;
+  const softCtx = soft.getContext("2d");
+  if (!softCtx) return;
+  softCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  softCtx.filter = `blur(${blurPx}px)`;
+  softCtx.drawImage(
+    video,
+    (-crop.x / crop.w) * width,
+    (-crop.y / crop.h) * height,
+    (clip.sourceWidth / crop.w) * width,
+    (clip.sourceHeight / crop.h) * height,
+  );
+
+  for (const box of blurred) {
+    ctx.save();
+    ctx.beginPath();
+    if (box.outline && typeof box.blurStyle.clipPath === "string") {
+      addPolygon(ctx, box.blurStyle, width, height);
+    } else {
+      const left = pct(box.blurStyle.left, width);
+      const top = pct(box.blurStyle.top, height);
+      const boxW = pct(box.blurStyle.width, width);
+      const boxH = pct(box.blurStyle.height, height);
+      ctx.ellipse(left + boxW / 2, top + boxH / 2, boxW / 2, boxH / 2, 0, 0, Math.PI * 2);
+    }
+    ctx.clip();
+    ctx.drawImage(soft, 0, 0, width, height);
+    ctx.restore();
+  }
+}
+
+function addPolygon(ctx: CanvasRenderingContext2D, style: CSSProperties, width: number, height: number) {
+  const left = pct(style.left, width);
+  const top = pct(style.top, height);
+  const boxW = pct(style.width, width);
+  const boxH = pct(style.height, height);
+  const match = typeof style.clipPath === "string" ? style.clipPath.match(/polygon\((.*)\)/) : null;
+  const points = match?.[1]?.split(",").map((pair) => pair.trim().split(/\s+/)) ?? [];
+  points.forEach((pair, index) => {
+    const x = left + (Number.parseFloat(pair[0] ?? "0") / 100) * boxW;
+    const y = top + (Number.parseFloat(pair[1] ?? "0") / 100) * boxH;
+    if (index === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.closePath();
+}
+
+function pct(value: CSSProperties["left"], size: number): number {
+  if (typeof value !== "string") return 0;
+  return (Number.parseFloat(value) / 100) * size;
+}
+
+function blurOutline(
+  contour: { x: number; y: number }[] | undefined,
+  crop: { x: number; y: number; w: number; h: number },
+): CSSProperties | null {
+  if (!contour || contour.length < 3) return null;
+  const points = contour.map((point) => ({
+    x: ((point.x - crop.x) / crop.w) * 100,
+    y: ((point.y - crop.y) / crop.h) * 100,
+  }));
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  const width = Math.max(...xs) - left;
+  const height = Math.max(...ys) - top;
+  if (width < 0.5 || height < 0.5) return null;
+  const path = points.map((point) => `${((point.x - left) / width) * 100}% ${((point.y - top) / height) * 100}%`).join(", ");
+  return {
+    left: `${left}%`,
+    top: `${top}%`,
+    width: `${width}%`,
+    height: `${height}%`,
+    clipPath: `polygon(${path})`,
+  };
 }
 
 function nearest(samples: PreviewFace["samples"], t: number): PreviewFace["samples"][number] | undefined {

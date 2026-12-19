@@ -1,12 +1,18 @@
 import { z } from "zod";
 import { clipContentMs, videoTrack, type Clip, type Project } from "@clipshell/schema";
 
+const facePointSchema = z.object({
+  x: z.number().int().nonnegative(),
+  y: z.number().int().nonnegative(),
+});
+
 export const faceSampleSchema = z.object({
   t: z.number().int().nonnegative(),
   x: z.number().int().nonnegative(),
   y: z.number().int().nonnegative(),
   w: z.number().int().positive(),
   h: z.number().int().positive(),
+  contour: z.array(facePointSchema).min(3).optional(),
 });
 
 export const faceTrackSchema = z.object({
@@ -38,6 +44,7 @@ export const faceDetectionSchema = z.object({
           y: z.number().int().nonnegative(),
           w: z.number().int().positive(),
           h: z.number().int().positive(),
+          contour: z.array(facePointSchema).min(3).optional(),
         }),
       ),
     }),
@@ -49,7 +56,12 @@ export type FaceTrack = z.infer<typeof faceTrackSchema>;
 export type FaceIndex = z.infer<typeof faceIndexSchema>;
 export type FaceDetection = z.infer<typeof faceDetectionSchema>;
 
-type Box = { x: number; y: number; w: number; h: number };
+type Point = { x: number; y: number };
+type Box = { x: number; y: number; w: number; h: number; contour?: Point[] };
+
+export type MaskShape =
+  | { kind: "ellipse"; x: number; y: number; w: number; h: number }
+  | { kind: "polygon"; points: Point[] };
 type Size = { width: number; height: number };
 
 export type Crop = { x: number; y: number; w: number; h: number };
@@ -239,6 +251,34 @@ export function sampleBox(samples: FaceSample[], t: number): Box | undefined {
   return last;
 }
 
+/** Contour at time t, interpolated when both neighboring samples have the same point count. */
+export function sampleContour(samples: FaceSample[], t: number): Point[] | undefined {
+  const ordered = [...samples].sort((a, b) => a.t - b.t);
+  const first = ordered[0];
+  const last = ordered[ordered.length - 1];
+  if (!first || !last) return undefined;
+  if (t < first.t - BLUR_HOLD_MS || t > last.t + BLUR_HOLD_MS) return undefined;
+  if (t <= first.t) return first.contour;
+  if (t >= last.t) return last.contour;
+  for (let index = 1; index < ordered.length; index += 1) {
+    const right = ordered[index]!;
+    const left = ordered[index - 1]!;
+    if (t > right.t) continue;
+    const a = left.contour;
+    const b = right.contour;
+    if (!a || !b || a.length !== b.length) return (t - left.t < right.t - t ? a : b);
+    const mix = (t - left.t) / Math.max(1, right.t - left.t);
+    return a.map((point, pointIndex) => {
+      const other = b[pointIndex]!;
+      return {
+        x: point.x + (other.x - point.x) * mix,
+        y: point.y + (other.y - point.y) * mix,
+      };
+    });
+  }
+  return last.contour;
+}
+
 export function mapBox(box: Box, crop: Crop, output: Size): Box {
   const scaleX = output.width / crop.w;
   const scaleY = output.height / crop.h;
@@ -258,11 +298,11 @@ export function maskLayout(input: {
   project: Project;
   faces: Record<string, FaceIndex>;
   output: Size;
-}): { width: number; height: number; frames: Box[][] } {
+}): { width: number; height: number; frames: MaskShape[][] } {
   const output = input.output;
   const story = videoTrack(input.project);
   const policy = facePolicy(input.project);
-  const frames: Box[][] = [];
+  const frames: MaskShape[][] = [];
   if (!story || policy.blur.size === 0) return { width: output.width, height: output.height, frames };
 
   for (const clip of story.clips) {
@@ -281,32 +321,49 @@ export function maskLayout(input: {
         frames.push([]);
         continue;
       }
-      const ellipses: Box[] = [];
+      const shapes: MaskShape[] = [];
       for (const track of faceIndex.tracks) {
         if (!policy.blur.has(track.id)) continue;
-        const box = sampleBox(track.samples, clip.srcInMs + tMs);
+        const sourceT = clip.srcInMs + tMs;
+        const contour = sampleContour(track.samples, sourceT);
+        if (contour && contour.length >= 3) {
+          shapes.push({
+            kind: "polygon",
+            points: contour.map((point) => ({
+              x: ((point.x - crop.x) / crop.w) * output.width,
+              y: ((point.y - crop.y) / crop.h) * output.height,
+            })),
+          });
+          continue;
+        }
+        const box = sampleBox(track.samples, sourceT);
         if (!box) continue;
         const mapped = mapBox(box, crop, output);
-        ellipses.push({
+        shapes.push({
+          kind: "ellipse",
           x: mapped.x - mapped.w * 0.075,
           y: mapped.y - mapped.h * 0.075,
           w: mapped.w * 1.15,
           h: mapped.h * 1.15,
         });
       }
-      frames.push(ellipses);
+      frames.push(shapes);
     }
   }
   return { width: output.width, height: output.height, frames };
 }
 
-export function paintMask(width: number, height: number, ellipses: Box[]): Buffer {
+export function paintMask(width: number, height: number, shapes: MaskShape[]): Buffer {
   const pixels = Buffer.alloc(width * height);
-  for (const ellipse of ellipses) {
-    const rx = Math.max(1, ellipse.w / 2);
-    const ry = Math.max(1, ellipse.h / 2);
-    const cx = ellipse.x + ellipse.w / 2;
-    const cy = ellipse.y + ellipse.h / 2;
+  for (const shape of shapes) {
+    if (shape.kind === "polygon") {
+      paintPolygon(pixels, width, height, shape.points);
+      continue;
+    }
+    const rx = Math.max(1, shape.w / 2);
+    const ry = Math.max(1, shape.h / 2);
+    const cx = shape.x + shape.w / 2;
+    const cy = shape.y + shape.h / 2;
     const x0 = Math.max(0, Math.floor(cx - rx));
     const x1 = Math.min(width - 1, Math.ceil(cx + rx));
     const y0 = Math.max(0, Math.floor(cy - ry));
@@ -320,6 +377,32 @@ export function paintMask(width: number, height: number, ellipses: Box[]): Buffe
     }
   }
   return pixels;
+}
+
+function paintPolygon(pixels: Buffer, width: number, height: number, points: Point[]): void {
+  if (points.length < 3) return;
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs)));
+  const x1 = Math.min(width - 1, Math.ceil(Math.max(...xs)));
+  const y0 = Math.max(0, Math.floor(Math.min(...ys)));
+  const y1 = Math.min(height - 1, Math.ceil(Math.max(...ys)));
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      if (inside(points, x + 0.5, y + 0.5)) pixels[y * width + x] = 255;
+    }
+  }
+}
+
+function inside(points: Point[], x: number, y: number): boolean {
+  let hit = false;
+  for (let index = 0, prev = points.length - 1; index < points.length; prev = index, index += 1) {
+    const a = points[index]!;
+    const b = points[prev]!;
+    const crosses = a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y || 1) + a.x;
+    if (crosses) hit = !hit;
+  }
+  return hit;
 }
 
 function planFor(clip: Clip, index: FaceIndex, output: Size): FollowPlan | undefined {
@@ -342,13 +425,20 @@ function frameCount(ms: number, fps: number): number {
 }
 
 function wholeBox(t: number, box: Box): FaceSample {
-  return {
+  const sample: FaceSample = {
     t,
     x: Math.max(0, Math.round(box.x)),
     y: Math.max(0, Math.round(box.y)),
     w: Math.max(1, Math.round(box.w)),
     h: Math.max(1, Math.round(box.h)),
   };
+  if (box.contour && box.contour.length >= 3) {
+    sample.contour = box.contour.map((point) => ({
+      x: Math.max(0, Math.round(point.x)),
+      y: Math.max(0, Math.round(point.y)),
+    }));
+  }
+  return sample;
 }
 
 function boxIou(a: Box, b: Box): number {

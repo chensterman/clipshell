@@ -27,7 +27,7 @@ export type PreviewFace = {
   stillUrl: string | null;
   role: "blur" | "keep" | "open";
   following: boolean;
-  samples: { t: number; x: number; y: number; w: number; h: number }[];
+  samples: { t: number; x: number; y: number; w: number; h: number; contour?: { x: number; y: number }[] }[];
 };
 
 export type CaptionStyle = {

@@ -86,13 +86,13 @@ func detect(asset: AVURLAsset, intervalMs: Int) async throws {
     FileHandle.standardOutput.write(data)
 }
 
-func faces(in image: CGImage) throws -> [[String: Int]] {
+func faces(in image: CGImage) throws -> [[String: Any]] {
     let (scaled, scale) = downscale(image, maxEdge: 960)
-    let request = VNDetectFaceRectanglesRequest()
+    let request = VNDetectFaceLandmarksRequest()
     let handler = VNImageRequestHandler(cgImage: scaled, options: [:])
     try handler.perform([request])
     let observations = request.results ?? []
-    var boxes: [[String: Int]] = []
+    var boxes: [[String: Any]] = []
     for observation in observations where observation.confidence >= 0.5 {
         let rect = observation.boundingBox
         var x = Int((rect.origin.x * CGFloat(scaled.width) * scale).rounded())
@@ -104,9 +104,42 @@ func faces(in image: CGImage) throws -> [[String: Int]] {
         w = max(0, min(w, image.width - x))
         h = max(0, min(h, image.height - y))
         if w < 8 || h < 8 { continue }
-        boxes.append(["x": x, "y": y, "w": w, "h": h])
+        var box: [String: Any] = ["x": x, "y": y, "w": w, "h": h]
+        if let contour = outline(observation, scaled: scaled, scale: scale, image: image) {
+            box["contour"] = contour
+        }
+        boxes.append(box)
     }
     return boxes
+}
+
+/// Face contour from the left temple, around the chin, to the right temple, closed across the forehead.
+func outline(_ observation: VNFaceObservation, scaled: CGImage, scale: CGFloat, image: CGImage) -> [[String: Int]]? {
+    guard let region = observation.landmarks?.faceContour, region.pointCount >= 3 else { return nil }
+    let size = CGSize(width: scaled.width, height: scaled.height)
+    var points = region.pointsInImage(imageSize: size).map { point in
+        CGPoint(x: point.x * scale, y: (CGFloat(scaled.height) - point.y) * scale)
+    }
+    if points.count >= 2, points[0].x > points[points.count - 1].x {
+        points.reverse()
+    }
+    let rect = observation.boundingBox
+    let top = (1 - rect.maxY) * CGFloat(scaled.height) * scale
+    let left = points[0]
+    let right = points[points.count - 1]
+    points.append(CGPoint(x: right.x, y: top))
+    points.append(CGPoint(x: (left.x + right.x) / 2, y: top))
+    points.append(CGPoint(x: left.x, y: top))
+    let cx = points.map(\.x).reduce(0, +) / CGFloat(points.count)
+    let cy = points.map(\.y).reduce(0, +) / CGFloat(points.count)
+    return points.map { point in
+        let x = cx + (point.x - cx) * 1.08
+        let y = cy + (point.y - cy) * 1.08
+        return [
+            "x": max(0, min(image.width - 1, Int(x.rounded()))),
+            "y": max(0, min(image.height - 1, Int(y.rounded()))),
+        ]
+    }
 }
 
 func downscale(_ image: CGImage, maxEdge: Int) -> (CGImage, CGFloat) {
