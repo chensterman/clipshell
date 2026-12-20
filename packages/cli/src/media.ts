@@ -48,15 +48,26 @@ export async function detectVideoEncoder(): Promise<VideoEncoder> {
   }
 }
 
-export function runCapture(bin: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+export function runCapture(
+  bin: string,
+  args: string[],
+  options?: { stderr?: "pipe" | "inherit" },
+): Promise<{ stdout: string; stderr: string }> {
+  const inherit = options?.stderr === "inherit";
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bin, args, { stdio: ["ignore", "pipe", inherit ? "inherit" : "pipe"] });
     const out: string[] = [];
     const err: string[] = [];
+    if (!child.stdout) {
+      reject(new Error(`${bin} did not open stdout.`));
+      return;
+    }
     child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => out.push(chunk));
-    child.stderr.on("data", (chunk: string) => err.push(chunk));
+    if (!inherit) {
+      child.stderr?.setEncoding("utf8");
+      child.stderr?.on("data", (chunk: string) => err.push(chunk));
+    }
     child.on("error", (error: NodeJS.ErrnoException) => {
       reject(error.code === "ENOENT" ? new Error(`${bin} is not on PATH.`) : error);
     });

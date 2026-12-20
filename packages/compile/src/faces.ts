@@ -28,6 +28,7 @@ export const faceIndexSchema = z.object({
   durationMs: z.number().int().nonnegative(),
   sourceMtimeMs: z.number().int().nonnegative().optional(),
   sourceSize: z.number().int().nonnegative().optional(),
+  detector: z.number().int().positive().optional(),
   tracks: z.array(faceTrackSchema),
 });
 
@@ -74,9 +75,9 @@ export type FollowPlan = {
   yExpr: string;
 };
 
-const LINK_IOU = 0.3;
-const LINK_GAP_MS = 500;
-const BLUR_HOLD_MS = 250;
+const LINK_IOU = 0.22;
+const LINK_GAP_MS = 1200;
+const BLUR_HOLD_MS = 800;
 const SMOOTH_MS = 180;
 const KEY_MS = 100;
 
@@ -87,7 +88,7 @@ export function parseFaceRef(ref: string): string | undefined {
 export function facePolicy(project: Project): { blur: Set<string>; keep: Set<string>; strength: number } {
   const blur = new Set<string>();
   const keep = new Set<string>();
-  let strength = 24;
+  let strength = 56;
   for (const effect of project.effects) {
     const ids = effect.tracks.map(parseFaceRef).filter((id): id is string => id != null);
     if (effect.kind === "blur_faces") {
@@ -291,7 +292,41 @@ export function mapBox(box: Box, crop: Crop, output: Size): Box {
 }
 
 export function blurRadius(strength: number, outputHeight: number, projectHeight: number): number {
-  return Math.max(1, Math.min(40, Math.round((strength * outputHeight) / projectHeight)));
+  return Math.max(1, Math.min(96, Math.round((strength * outputHeight) / projectHeight)));
+}
+
+/** Soften a hard mask so the blur fades at the edge instead of cutting off. */
+export function featherMask(pixels: Buffer, width: number, height: number, radius: number): Buffer {
+  const span = Math.max(1, Math.round(radius));
+  const tmp = Buffer.alloc(pixels.length);
+  const out = Buffer.alloc(pixels.length);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      let sum = 0;
+      let count = 0;
+      for (let dx = -span; dx <= span; dx += 1) {
+        const xx = x + dx;
+        if (xx < 0 || xx >= width) continue;
+        sum += pixels[y * width + xx]!;
+        count += 1;
+      }
+      tmp[y * width + x] = Math.round(sum / count);
+    }
+  }
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      let sum = 0;
+      let count = 0;
+      for (let dy = -span; dy <= span; dy += 1) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= height) continue;
+        sum += tmp[yy * width + x]!;
+        count += 1;
+      }
+      out[y * width + x] = Math.round(sum / count);
+    }
+  }
+  return out;
 }
 
 export function maskLayout(input: {
@@ -341,10 +376,10 @@ export function maskLayout(input: {
         const mapped = mapBox(box, crop, output);
         shapes.push({
           kind: "ellipse",
-          x: mapped.x - mapped.w * 0.075,
-          y: mapped.y - mapped.h * 0.075,
-          w: mapped.w * 1.15,
-          h: mapped.h * 1.15,
+          x: mapped.x - mapped.w * 0.18,
+          y: mapped.y - mapped.h * 0.22,
+          w: mapped.w * 1.36,
+          h: mapped.h * 1.44,
         });
       }
       frames.push(shapes);

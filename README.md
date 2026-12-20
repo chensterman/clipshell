@@ -8,7 +8,7 @@ Speech and faces are indexed on this machine, and the media never has to leave d
 
 ## Architecture
 
-`clip` reads `reel.yaml`, and the commands that change a cut write that same file back. Indexing then splits. Captions and jump cuts come from a word index built by ffmpeg and whisper.cpp, while face detection is a separate pass through Swift Vision that writes tracks and stills. Render reads the reel plus both indexes and burns an mp4. The preview reads the same inputs. Clicking the timeline only stores the playhead and selection in `.clip/session.json`. Dragging a caption, or changing its font, color, or size, writes that look back into the caption track. Choosing Blur or Keep on a face writes `blur_faces` or `keep_faces`, and that blur shows in the preview as well as in the render. Dragging a clip's edge trims its source range, and the gain and speed sliders above the timeline write those fields for the clip under the playhead. An audio track, when the reel has one, uses the same edges and sliders and mixes under the picture without making the story longer.
+`clip` reads `reel.yaml`, and the commands that change a cut write that same file back. Indexing then splits. Captions and jump cuts come from a word index built by ffmpeg and whisper.cpp, while face detection is a separate SCRFD and MediaPipe pass that writes tracks and stills. Render reads the reel plus both indexes and burns an mp4. The preview reads the same inputs. Clicking the timeline only stores the playhead and selection in `.clip/session.json`. Dragging a caption, or changing its font, color, or size, writes that look back into the caption track. Choosing Blur or Keep on a face writes `blur_faces` or `keep_faces`, and that blur shows in the preview as well as in the render. Dragging a clip's edge trims its source range, and the gain and speed sliders above the timeline write those fields for the clip under the playhead. An audio track, when the reel has one, uses the same edges and sliders and mixes under the picture without making the story longer.
 
 ```mermaid
 flowchart TB
@@ -23,7 +23,7 @@ flowchart TB
 
   subgraph faces ["Face detection"]
     direction LR
-    vision["Swift Vision\ndetect and track"] --> tracks["face index\nand stills"]
+    vision["SCRFD + MediaPipe\ndetect and outline"] --> tracks["face index\nand stills"]
   end
 
   subgraph burn ["Render"]
@@ -71,7 +71,7 @@ flowchart TB
 | `packages/compile` | Checks the timeline, plans the ffmpeg command, groups karaoke lines, and follows or blurs faces. |
 | `packages/cli` | The `clip` commands. Shells out to ffmpeg, whisper.cpp, and the face detector. |
 | `apps/preview` | Vite and React page: frame, transport, and timeline. |
-| `vision/detect_faces.swift` | Samples frames with Apple's Vision framework and prints boxes as JSON. `swiftc` compiles it the first time you index faces. |
+| `vision/detect_faces.py` | Samples frames every 100 ms with SCRFD, including overlapping tiles so a second or cropped face is not skipped, adds a MediaPipe outline when it lands, and prints boxes as JSON. The first face index creates `vision/.venv`, installs the detector packages, and downloads the model files into `vision/models`. |
 
 A project folder looks like this. Anything under `.clip/` or `renders/` is generated and gitignored.
 
@@ -157,9 +157,12 @@ pnpm clip render reel.yaml
 | ffmpeg and ffprobe | Probe media, extract a 16 kHz wav, detect silence, crop face stills, and render. |
 | `whisper-cli` | Word timings. Install it with `brew install whisper-cpp`. |
 | A GGML model | The weights `whisper-cli` runs. They are not included with the binary. |
-| `swiftc` | Compiles `vision/detect_faces.swift` the first time faces are indexed. This expects a Mac. |
+| Python 3 | Runs the SCRFD and MediaPipe face detector. The first `clip index` creates `vision/.venv` if needed. |
+| Face models | Downloaded on the first face index into `vision/models`. They are not stored in git. The SCRFD weights are InsightFace models for non-commercial research use. |
 
 ffmpeg can pull out the audio and find quiet stretches, but it cannot tell you where each word starts and ends. Captions and tighten need those timings, so `clip index` looks for `~/.clipshell/models/ggml-small.en.bin` or `ggml-base.en.bin`, or for whatever path you pass with `--model` or `CLIP_WHISPER_MODEL`. The English base model is about 141 MB. Playing a file you already have does not download or run it.
+
+The first face index downloads `scrfd_10g_kps.onnx` and `face_landmarker.task` into `vision/models` if they are missing. Those files stay on this machine and are gitignored.
 
 Burned-in karaoke goes through ffmpeg's libass filter, which the usual Homebrew ffmpeg build does not include. When that happens, `clip render` stops with `captions_unavailable` and leaves the script at `.clip/captions.ass`. The preview still draws those lines in the browser.
 

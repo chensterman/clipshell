@@ -102,11 +102,6 @@ export function timelineFromSource(clip: PreviewClip, currentTimeSec: number): n
   return clip.contentInMs + (currentTimeSec * 1000 - clip.srcInMs) / speed;
 }
 
-/** A face is on screen only when the project names it. An index alone does not. */
-export function engagedFaces(faces: PreviewFace[]): PreviewFace[] {
-  return faces.filter((face) => face.role !== "open" || face.following);
-}
-
 /** Source-time samples mapped onto the timeline, split where the face leaves for more than half a second. */
 export function faceSpans(face: PreviewFace, clips: PreviewClip[], durationMs: number): { t0: number; t1: number }[] {
   const points: number[] = [];

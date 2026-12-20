@@ -57,7 +57,7 @@ export const trackSchema = z.discriminatedUnion("kind", [videoTrackSchema, capti
 export const blurFacesEffectSchema = z.object({
   kind: z.literal("blur_faces"),
   tracks: z.array(faceRefSchema).min(1),
-  strength: z.number().int().min(1).max(40).default(24),
+  strength: z.number().int().min(1).max(96).default(56),
 });
 
 export const keepFacesEffectSchema = z.object({
@@ -162,7 +162,7 @@ export function writeProject(project: Project): string {
 /** Move one face between blur and keep. A face is never left in both lists. */
 export function setFaceRole(project: Project, face: string, role: "blur" | "keep"): Project | undefined {
   if (!/^face:[A-Za-z0-9_-]+$/.test(face)) return undefined;
-  let strength = 24;
+  let strength = 56;
   const blur: string[] = [];
   const keep: string[] = [];
   for (const effect of project.effects) {

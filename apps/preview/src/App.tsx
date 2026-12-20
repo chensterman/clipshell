@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Frame, frameStyle } from "./Frame.tsx";
 import { Timeline } from "./Timeline.tsx";
-import { clipAt, clock, engagedFaces, sourceSeconds, timelineFromSource, type CaptionStyle, type PreviewClip, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
+import { clipAt, clock, sourceSeconds, timelineFromSource, type CaptionStyle, type PreviewClip, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
 
 export function App() {
   const [model, setModel] = useState<PreviewModel | null>(null);
@@ -307,7 +307,7 @@ export function App() {
   const clip = clipAt(model.clips, playhead);
   const line = lineAt(model.lines, playhead);
   const selection = session.selection ?? null;
-  const faces = engagedFaces(model.faces);
+  const faces = model.faces;
   const hasCaptions = model.lines.some((item) => item.words.length > 0);
 
   return (

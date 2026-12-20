@@ -32,7 +32,7 @@ export function Frame(props: {
   const inGap = clip ? playheadMs < clip.contentInMs : true;
   const crop = clip && !inGap ? cropAt(clip, playheadMs) : null;
   const sourceT = clip && !inGap ? clip.srcInMs + (playheadMs - clip.contentInMs) * (clip.speed || 1) : 0;
-  const blurPx = screenHeight > 0 ? Math.max(1, Math.min(40, Math.round((props.blurStrength * screenHeight) / props.size[1]))) : 8;
+  const blurPx = screenHeight > 0 ? Math.max(1, Math.min(96, Math.round((props.blurStrength * screenHeight) / props.size[1]))) : 12;
   const [openFace, setOpenFace] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const boxes = clip && crop ? boxesFor(props.faces, clip.asset, sourceT, crop, props.selectedFace, blurPx) : [];
@@ -191,7 +191,7 @@ function boxesFor(
   const drawn: { id: string; role: "blur" | "keep" | "open"; selected: boolean; blur: boolean; outline: boolean; low: boolean; style: CSSProperties; blurStyle: CSSProperties }[] = [];
   for (const face of faces) {
     if (face.assetId !== assetId) continue;
-    const sample = nearest(face.samples, sourceT);
+    const sample = sampleAt(face.samples, sourceT);
     if (!sample) continue;
     const left = ((sample.x - crop.x) / crop.w) * 100;
     const top = ((sample.y - crop.y) / crop.h) * 100;
@@ -209,10 +209,10 @@ function boxesFor(
       blurStyle: outline
         ? { ...outline, ["--blur" as string]: `${blurPx}px` }
         : {
-            left: `${left - width * 0.075}%`,
-            top: `${top - height * 0.075}%`,
-            width: `${width * 1.15}%`,
-            height: `${height * 1.15}%`,
+            left: `${left - width * 0.18}%`,
+            top: `${top - height * 0.22}%`,
+            width: `${width * 1.36}%`,
+            height: `${height * 1.44}%`,
             ["--blur" as string]: `${blurPx}px`,
           },
     });
@@ -322,16 +322,42 @@ function blurOutline(
   };
 }
 
-function nearest(samples: PreviewFace["samples"], t: number): PreviewFace["samples"][number] | undefined {
-  let best = samples[0];
-  let distance = Number.POSITIVE_INFINITY;
-  for (const sample of samples) {
-    const next = Math.abs(sample.t - t);
-    if (next < distance) {
-      best = sample;
-      distance = next;
-    }
+const HOLD_MS = 800;
+
+function sampleAt(samples: PreviewFace["samples"], t: number): PreviewFace["samples"][number] | undefined {
+  const ordered = [...samples].sort((a, b) => a.t - b.t);
+  const first = ordered[0];
+  const last = ordered[ordered.length - 1];
+  if (!first || !last) return undefined;
+  if (t < first.t - HOLD_MS || t > last.t + HOLD_MS) return undefined;
+  if (t <= first.t) return first;
+  if (t >= last.t) return last;
+  for (let index = 1; index < ordered.length; index += 1) {
+    const right = ordered[index]!;
+    const left = ordered[index - 1]!;
+    if (t > right.t) continue;
+    const mix = (t - left.t) / Math.max(1, right.t - left.t);
+    const contour = mixContour(left.contour, right.contour, mix);
+    return {
+      t,
+      x: left.x + (right.x - left.x) * mix,
+      y: left.y + (right.y - left.y) * mix,
+      w: left.w + (right.w - left.w) * mix,
+      h: left.h + (right.h - left.h) * mix,
+      contour,
+    };
   }
-  if (!best || distance > 500) return undefined;
-  return best;
+  return last;
+}
+
+function mixContour(
+  left: { x: number; y: number }[] | undefined,
+  right: { x: number; y: number }[] | undefined,
+  mix: number,
+): { x: number; y: number }[] | undefined {
+  if (!left || !right || left.length !== right.length) return mix < 0.5 ? left : right;
+  return left.map((point, index) => {
+    const other = right[index]!;
+    return { x: point.x + (other.x - point.x) * mix, y: point.y + (other.y - point.y) * mix };
+  });
 }

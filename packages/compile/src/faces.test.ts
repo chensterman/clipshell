@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseProject, type Project } from "@clipshell/schema";
 import { checkProject } from "./check.ts";
-import { followPlan, linkDetections, paintMask, type FaceIndex } from "./faces.ts";
+import { blurRadius, featherMask, followPlan, linkDetections, paintMask, sampleBox, type FaceIndex } from "./faces.ts";
 import { planRender } from "./plan.ts";
 
 function project(yaml: string): Project {
@@ -83,6 +83,31 @@ test("a face contour paints the inside of the outline", () => {
   }]);
   assert.equal(mask[8 * 20 + 8], 255);
   assert.equal(mask[1 * 20 + 1], 0);
+});
+
+test("a missed sample still holds the last face box", () => {
+  const box = sampleBox(
+    [
+      { t: 0, x: 10, y: 10, w: 40, h: 40 },
+      { t: 400, x: 18, y: 12, w: 40, h: 40 },
+    ],
+    700,
+  );
+  assert.ok(box);
+  assert.equal(box?.x, 18);
+});
+
+test("blur radius can go past the old 40px cap", () => {
+  assert.equal(blurRadius(56, 1080, 1080), 56);
+  assert.ok(blurRadius(96, 1080, 1080) > 40);
+});
+
+test("feathering softens the mask edge", () => {
+  const hard = paintMask(20, 20, [{ kind: "ellipse", x: 4, y: 4, w: 8, h: 8 }]);
+  const soft = featherMask(hard, 20, 20, 2);
+  assert.ok(soft[8 * 20 + 8]! > 200);
+  assert.ok(soft[8 * 20 + 3]! > 0);
+  assert.equal(soft[0], 0);
 });
 
 test("linked samples keep the face contour", () => {

@@ -102,7 +102,7 @@ effects:
     assert.equal(story.clips[1]?.reframe?.padding, 1.4);
   }
   assert.equal(result.project.effects[0]?.kind, "blur_faces");
-  if (result.project.effects[0]?.kind === "blur_faces") assert.equal(result.project.effects[0].strength, 24);
+  if (result.project.effects[0]?.kind === "blur_faces") assert.equal(result.project.effects[0].strength, 56);
 });
 
 test("a karaoke string and a caption look both parse, and the look round-trips", () => {
