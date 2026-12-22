@@ -6,6 +6,7 @@ import {
   faceDetectionSchema,
   faceIndexSchema,
   linkDetections,
+  dilateMask,
   featherMask,
   maskLayout,
   outputSize,
@@ -18,8 +19,8 @@ import type { Project } from "@clipshell/schema";
 import { runCapture } from "./media.ts";
 
 const SAMPLE_MS = 100;
-const DETECTOR_VERSION = 7;
-const MIN_TRACK_SAMPLES = 2;
+const DETECTOR_VERSION = 9;
+const MIN_TRACK_SAMPLES = 5;
 const FACE_MODELS = [
   {
     name: "scrfd_10g_kps.onnx",
@@ -85,9 +86,10 @@ export async function writeBlurMask(
     const handle = await open(abs, "w");
     try {
       const feather = Math.max(4, Math.round(layout.height / 90));
-      let last = featherMask(paintMask(layout.width, layout.height, []), layout.width, layout.height, feather);
+      const dilate = Math.max(3, Math.round(layout.height / 140));
+      let last = featherMask(dilateMask(paintMask(layout.width, layout.height, []), layout.width, layout.height, dilate), layout.width, layout.height, feather);
       for (const frame of layout.frames) {
-        last = featherMask(paintMask(layout.width, layout.height, frame), layout.width, layout.height, feather);
+        last = featherMask(dilateMask(paintMask(layout.width, layout.height, frame), layout.width, layout.height, dilate), layout.width, layout.height, feather);
         await handle.write(last);
       }
       await handle.write(last);

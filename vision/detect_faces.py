@@ -22,6 +22,9 @@ SCORE = 0.38
 NMS = 0.4
 TILE_OVERLAP = 120
 MIN_SKIN = 0.20
+KEYFRAME_MS = 300
+MAX_TRACK_SHIFT = 0.55
+MAX_TRACK_SCALE = 1.75
 FACE_OVAL = (
     10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288,
     397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136,
@@ -29,6 +32,7 @@ FACE_OVAL = (
 )
 
 Detection = dict
+LiveFace = dict
 
 
 def main() -> int:
@@ -59,16 +63,27 @@ def main() -> int:
     next_ms = 0
     sampled = 0
     expect = max(1, probe["durationMs"] // interval)
+    live: list[LiveFace] = []
+    last_key_ms = -KEYFRAME_MS
+    modes = {"detect": 0, "track": 0, "scan": 0}
 
     for time_ms, image in read_frames(source, probe):
         if time_ms + 1 < next_ms:
             continue
-        detected = outline_boxes(image, detector.detect(image), landmarker)
+        detected, live, last_key_ms, mode = sample_faces(
+            image, time_ms, detector, landmarker, live, last_key_ms
+        )
+        modes[mode] = modes.get(mode, 0) + 1
         frames.append({"t": time_ms, "boxes": [public_box(box) for box in detected]})
         sampled += 1
         next_ms += interval
         if sampled % 50 == 0 or sampled == 1:
-            print(f"faces {sampled}/{expect} t={time_ms}ms", file=sys.stderr, flush=True)
+            print(f"faces {sampled}/{expect} t={time_ms}ms {mode}", file=sys.stderr, flush=True)
+    print(
+        f"faces done detect={modes['detect']} track={modes['track']} scan={modes['scan']}",
+        file=sys.stderr,
+        flush=True,
+    )
 
     landmarker.close()
     if not frames:
@@ -150,10 +165,10 @@ class Scrfd:
         self.num_anchors = 2
         self.center_cache: dict[tuple[int, int, int], np.ndarray] = {}
 
-    def detect(self, image: np.ndarray, thresh: float = SCORE) -> list[Detection]:
+    def detect(self, image: np.ndarray, thresh: float = SCORE, tiled: bool = True) -> list[Detection]:
         height, width = image.shape[:2]
         found = self._detect_view(image, thresh)
-        if min(width, height) >= 400:
+        if tiled and min(width, height) >= 400:
             for x0, y0, x1, y1 in tiles(width, height):
                 crop = image[y0:y1, x0:x1]
                 for box in self._detect_view(crop, thresh):
@@ -267,10 +282,10 @@ def outline_boxes(image: np.ndarray, found: list[Detection], landmarker: vision.
         if not plausible(image, box, confirmed):
             continue
         if confirmed:
-            x, y, w, h = bounds(contour, width, height, 0.18)
+            x, y, w, h = bounds(contour, width, height, 0.28)
         else:
             contour = None
-            x, y, w, h = expand(box, width, height, 0.18)
+            x, y, w, h = expand(box, width, height, 0.28)
         item: dict = {"x": x, "y": y, "w": w, "h": h, "score": box["score"]}
         if contour:
             item["contour"] = contour
@@ -400,9 +415,21 @@ def distance2kps(points: np.ndarray, distance: np.ndarray) -> np.ndarray:
 
 
 def outline(image: np.ndarray, box: Detection, landmarker: vision.FaceLandmarker) -> list[dict] | None:
+    found = outline_crop(image, box, landmarker, 0.9, 640)
+    if found:
+        return found
+    return outline_crop(image, box, landmarker, 1.25, 960)
+
+
+def outline_crop(
+    image: np.ndarray,
+    box: Detection,
+    landmarker: vision.FaceLandmarker,
+    pad: float,
+    max_edge: int,
+) -> list[dict] | None:
     height, width = image.shape[:2]
     x, y, w, h = box["x"], box["y"], box["w"], box["h"]
-    pad = 0.9
     x0 = max(0, int(x - w * pad))
     y0 = max(0, int(y - h * pad))
     x1 = min(width, int(x + w * (1 + pad)))
@@ -413,8 +440,8 @@ def outline(image: np.ndarray, box: Detection, landmarker: vision.FaceLandmarker
     view = crop
     scale = 1.0
     edge = max(crop.shape[0], crop.shape[1])
-    if edge > 640:
-        scale = 640 / edge
+    if edge > max_edge:
+        scale = max_edge / edge
         view = cv2.resize(crop, (max(1, int(round(crop.shape[1] * scale))), max(1, int(round(crop.shape[0] * scale)))))
     rgb = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
     result = landmarker.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
@@ -440,15 +467,7 @@ def outline(image: np.ndarray, box: Detection, landmarker: vision.FaceLandmarker
             chosen = points
     if chosen is None:
         return None
-    cx = sum(point[0] for point in chosen) / len(chosen)
-    cy = sum(point[1] for point in chosen) / len(chosen)
-    return [
-        {
-            "x": int(max(0, min(width - 1, round(cx + (px - cx) * 1.16)))),
-            "y": int(max(0, min(height - 1, round(cy + (py - cy) * 1.16)))),
-        }
-        for px, py in chosen
-    ]
+    return grow_contour(chosen, width, height)
 
 
 def contour_fits(contour: list[dict], box: Detection) -> bool:
@@ -457,7 +476,7 @@ def contour_fits(contour: list[dict], box: Detection) -> bool:
     area = max(1, max(xs) - min(xs)) * max(1, max(ys) - min(ys))
     if area > box["w"] * box["h"] * 1.8:
         return False
-    if max(xs) - min(xs) < box["w"] * 0.55 or max(ys) - min(ys) < box["h"] * 0.62:
+    if max(xs) - min(xs) < box["w"] * 0.38 or max(ys) - min(ys) < box["h"] * 0.42:
         return False
     cx = sum(xs) / len(xs)
     cy = sum(ys) / len(ys)
@@ -499,6 +518,150 @@ def expand(box: Detection, width: int, height: int, pad: float) -> tuple[int, in
     x1 = int(max(x0 + 1, min(width, round(nx + nw))))
     y1 = int(max(y0 + 1, min(height, round(ny + nh))))
     return x0, y0, x1 - x0, y1 - y0
+
+
+def sample_faces(
+    image: np.ndarray,
+    time_ms: int,
+    detector: Scrfd,
+    landmarker: vision.FaceLandmarker,
+    live: list[LiveFace],
+    last_key_ms: int,
+) -> tuple[list[dict], list[LiveFace], int, str]:
+    due = time_ms - last_key_ms >= KEYFRAME_MS
+    if live and not due:
+        tracked = track_faces(image, live)
+        if tracked is not None and not new_face(image, detector, tracked):
+            return tracked, tracked, last_key_ms, "track"
+    elif not live and not due:
+        if not detector.detect(image, tiled=False):
+            return [], [], last_key_ms, "scan"
+    detected = outline_boxes(image, detector.detect(image), landmarker)
+    return detected, start_tracks(image, detected), time_ms, "detect"
+
+
+def start_tracks(image: np.ndarray, boxes: list[dict]) -> list[LiveFace]:
+    live: list[LiveFace] = []
+    height, width = image.shape[:2]
+    for box in boxes:
+        init = track_window(box, width, height)
+        tracker = None
+        if init is not None:
+            try:
+                tracker = cv2.TrackerCSRT_create()
+                tracker.init(image, init)
+            except cv2.error:
+                tracker = None
+        item: LiveFace = {
+            "x": box["x"],
+            "y": box["y"],
+            "w": box["w"],
+            "h": box["h"],
+            "score": box.get("score", 1.0),
+            "tracker": tracker,
+        }
+        if box.get("contour"):
+            item["contour"] = box["contour"]
+        live.append(item)
+    return live
+
+
+def track_faces(image: np.ndarray, live: list[LiveFace]) -> list[LiveFace] | None:
+    height, width = image.shape[:2]
+    tracked: list[LiveFace] = []
+    for face in live:
+        tracker = face.get("tracker")
+        if tracker is None:
+            return None
+        ok, raw = tracker.update(image)
+        if not ok:
+            return None
+        moved = {
+            "x": float(raw[0]),
+            "y": float(raw[1]),
+            "w": float(raw[2]),
+            "h": float(raw[3]),
+            "score": face.get("score", 1.0),
+        }
+        clipped = clip_det(moved, width, height)
+        if clipped is None or not track_sane(face, clipped) or skin_fraction(image, clipped) < MIN_SKIN:
+            return None
+        item: LiveFace = {
+            "x": int(round(clipped["x"])),
+            "y": int(round(clipped["y"])),
+            "w": int(round(clipped["w"])),
+            "h": int(round(clipped["h"])),
+            "score": face.get("score", 1.0),
+            "tracker": face["tracker"],
+        }
+        if face.get("contour"):
+            item["contour"] = warp_contour(face["contour"], face, item, width, height)
+        tracked.append(item)
+    return tracked
+
+
+def new_face(image: np.ndarray, detector: Scrfd, live: list[LiveFace]) -> bool:
+    for box in detector.detect(image, tiled=False):
+        if all(iou(box, face) < 0.22 and not contains_center(face, box) for face in live):
+            return True
+    return False
+
+
+def track_sane(prev: LiveFace, box: Detection) -> bool:
+    if box["w"] < 16 or box["h"] < 16:
+        return False
+    scale_w = box["w"] / max(prev["w"], 1.0)
+    scale_h = box["h"] / max(prev["h"], 1.0)
+    if min(scale_w, scale_h) < 1 / MAX_TRACK_SCALE or max(scale_w, scale_h) > MAX_TRACK_SCALE:
+        return False
+    dx = abs((box["x"] + box["w"] / 2) - (prev["x"] + prev["w"] / 2))
+    dy = abs((box["y"] + box["h"] / 2) - (prev["y"] + prev["h"] / 2))
+    limit = MAX_TRACK_SHIFT * max(prev["w"], prev["h"], 1.0)
+    return dx <= limit and dy <= limit
+
+
+def track_window(box: dict, width: int, height: int) -> tuple[int, int, int, int] | None:
+    x = int(max(0, min(width - 2, round(box["x"]))))
+    y = int(max(0, min(height - 2, round(box["y"]))))
+    w = int(max(2, min(width - x, round(box["w"]))))
+    h = int(max(2, min(height - y, round(box["h"]))))
+    if w < 16 or h < 16:
+        return None
+    return x, y, w, h
+
+
+def grow_contour(points: list[tuple[float, float]], width: int, height: int) -> list[dict]:
+    cx = sum(point[0] for point in points) / len(points)
+    cy = sum(point[1] for point in points) / len(points)
+    grown = []
+    for px, py in points:
+        gx = cx + (px - cx) * 1.22
+        gy = cy + (py - cy) * 1.30
+        if py < cy:
+            gy -= (cy - py) * 0.16
+        grown.append(
+            {
+                "x": int(max(0, min(width - 1, round(gx)))),
+                "y": int(max(0, min(height - 1, round(gy)))),
+            }
+        )
+    return grown
+
+
+def warp_contour(contour: list[dict], prev: dict, box: dict, width: int, height: int) -> list[dict]:
+    sx = box["w"] / max(prev["w"], 1.0)
+    sy = box["h"] / max(prev["h"], 1.0)
+    warped = []
+    for point in contour:
+        x = box["x"] + (point["x"] - prev["x"]) * sx
+        y = box["y"] + (point["y"] - prev["y"]) * sy
+        warped.append(
+            {
+                "x": int(max(0, min(width - 1, round(x)))),
+                "y": int(max(0, min(height - 1, round(y)))),
+            }
+        )
+    return warped
 
 
 if __name__ == "__main__":

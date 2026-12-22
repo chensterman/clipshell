@@ -3,6 +3,7 @@ export { mapWordsToTimeline, withCaptions } from "./captions.ts";
 export {
   blurRadius,
   coverCrop,
+  dilateMask,
   featherMask,
   faceDetectionSchema,
   faceIndexSchema,

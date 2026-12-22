@@ -154,7 +154,7 @@ async function readCachedFaces(indexPath: string, mtimeMs: number, size: number)
     if (parsed.sourceMtimeMs !== Math.round(mtimeMs) || parsed.sourceSize !== size) return undefined;
     const samples = parsed.tracks.flatMap((track) => track.samples);
     if (samples.length > 0 && samples.every((sample) => !sample.contour)) return undefined;
-    if (parsed.detector !== 7) return undefined;
+    if (parsed.detector !== 9) return undefined;
     return parsed;
   } catch {
     return undefined;

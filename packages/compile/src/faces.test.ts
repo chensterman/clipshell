@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseProject, type Project } from "@clipshell/schema";
 import { checkProject } from "./check.ts";
-import { blurRadius, featherMask, followPlan, linkDetections, paintMask, sampleBox, type FaceIndex } from "./faces.ts";
+import { blurRadius, dilateMask, featherMask, followPlan, linkDetections, paintMask, sampleBox, sampleContour, type FaceIndex } from "./faces.ts";
 import { planRender } from "./plan.ts";
 
 function project(yaml: string): Project {
@@ -100,6 +100,24 @@ test("a missed sample still holds the last face box", () => {
 test("blur radius can go past the old 40px cap", () => {
   assert.equal(blurRadius(56, 1080, 1080), 56);
   assert.ok(blurRadius(96, 1080, 1080) > 40);
+});
+
+test("a missed contour still holds the last outline", () => {
+  const contour = sampleContour(
+    [
+      { t: 0, x: 10, y: 10, w: 40, h: 40, contour: [{ x: 12, y: 12 }, { x: 40, y: 12 }, { x: 26, y: 40 }] },
+      { t: 200, x: 12, y: 10, w: 40, h: 40 },
+    ],
+    200,
+  );
+  assert.equal(contour?.length, 3);
+});
+
+test("dilating a mask grows the painted region", () => {
+  const hard = paintMask(20, 20, [{ kind: "ellipse", x: 6, y: 6, w: 6, h: 6 }]);
+  const grown = dilateMask(hard, 20, 20, 2);
+  assert.equal(hard[9 * 20 + 4], 0);
+  assert.equal(grown[9 * 20 + 4], 255);
 });
 
 test("feathering softens the mask edge", () => {

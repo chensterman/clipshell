@@ -259,15 +259,15 @@ export function sampleContour(samples: FaceSample[], t: number): Point[] | undef
   const last = ordered[ordered.length - 1];
   if (!first || !last) return undefined;
   if (t < first.t - BLUR_HOLD_MS || t > last.t + BLUR_HOLD_MS) return undefined;
-  if (t <= first.t) return first.contour;
-  if (t >= last.t) return last.contour;
+  if (t <= first.t) return first.contour ?? nearestContour(ordered, t);
+  if (t >= last.t) return last.contour ?? nearestContour(ordered, t);
   for (let index = 1; index < ordered.length; index += 1) {
     const right = ordered[index]!;
     const left = ordered[index - 1]!;
     if (t > right.t) continue;
     const a = left.contour;
     const b = right.contour;
-    if (!a || !b || a.length !== b.length) return (t - left.t < right.t - t ? a : b);
+    if (!a || !b || a.length !== b.length) return (t - left.t < right.t - t ? a : b) ?? nearestContour(ordered, t);
     const mix = (t - left.t) / Math.max(1, right.t - left.t);
     return a.map((point, pointIndex) => {
       const other = b[pointIndex]!;
@@ -277,7 +277,22 @@ export function sampleContour(samples: FaceSample[], t: number): Point[] | undef
       };
     });
   }
-  return last.contour;
+  return last.contour ?? nearestContour(ordered, t);
+}
+
+function nearestContour(samples: FaceSample[], t: number): Point[] | undefined {
+  let best: FaceSample | undefined;
+  let distance = Number.POSITIVE_INFINITY;
+  for (const sample of samples) {
+    if (!sample.contour || sample.contour.length < 3) continue;
+    const next = Math.abs(sample.t - t);
+    if (next < distance) {
+      best = sample;
+      distance = next;
+    }
+  }
+  if (!best || distance > BLUR_HOLD_MS) return undefined;
+  return best.contour;
 }
 
 export function mapBox(box: Box, crop: Crop, output: Size): Box {
@@ -293,6 +308,36 @@ export function mapBox(box: Box, crop: Crop, output: Size): Box {
 
 export function blurRadius(strength: number, outputHeight: number, projectHeight: number): number {
   return Math.max(1, Math.min(96, Math.round((strength * outputHeight) / projectHeight)));
+}
+
+/** Grow a mask so hair, ears, and a missed contour edge stay inside the blur. */
+export function dilateMask(pixels: Buffer, width: number, height: number, radius: number): Buffer {
+  const span = Math.max(1, Math.round(radius));
+  const tmp = Buffer.alloc(pixels.length);
+  const out = Buffer.alloc(pixels.length);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      let peak = 0;
+      for (let dx = -span; dx <= span; dx += 1) {
+        const xx = x + dx;
+        if (xx < 0 || xx >= width) continue;
+        peak = Math.max(peak, pixels[y * width + xx]!);
+      }
+      tmp[y * width + x] = peak;
+    }
+  }
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      let peak = 0;
+      for (let dy = -span; dy <= span; dy += 1) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= height) continue;
+        peak = Math.max(peak, tmp[yy * width + x]!);
+      }
+      out[y * width + x] = peak;
+    }
+  }
+  return out;
 }
 
 /** Soften a hard mask so the blur fades at the edge instead of cutting off. */
@@ -361,6 +406,7 @@ export function maskLayout(input: {
         if (!policy.blur.has(track.id)) continue;
         const sourceT = clip.srcInMs + tMs;
         const contour = sampleContour(track.samples, sourceT);
+        const box = sampleBox(track.samples, sourceT);
         if (contour && contour.length >= 3) {
           shapes.push({
             kind: "polygon",
@@ -369,17 +415,15 @@ export function maskLayout(input: {
               y: ((point.y - crop.y) / crop.h) * output.height,
             })),
           });
-          continue;
         }
-        const box = sampleBox(track.samples, sourceT);
         if (!box) continue;
         const mapped = mapBox(box, crop, output);
         shapes.push({
           kind: "ellipse",
-          x: mapped.x - mapped.w * 0.18,
-          y: mapped.y - mapped.h * 0.22,
-          w: mapped.w * 1.36,
-          h: mapped.h * 1.44,
+          x: mapped.x - mapped.w * 0.28,
+          y: mapped.y - mapped.h * 0.36,
+          w: mapped.w * 1.56,
+          h: mapped.h * 1.72,
         });
       }
       frames.push(shapes);

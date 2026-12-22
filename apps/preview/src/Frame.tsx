@@ -197,7 +197,8 @@ function boxesFor(
     const top = ((sample.y - crop.y) / crop.h) * 100;
     const width = (sample.w / crop.w) * 100;
     const height = (sample.h / crop.h) * 100;
-    const outline = blurOutline(sample.contour, crop);
+    const held = sample.contour ?? nearestContour(face.samples, sourceT);
+    const outline = blurOutline(held, crop);
     drawn.push({
       id: face.id,
       role: face.role,
@@ -206,15 +207,18 @@ function boxesFor(
       outline: outline != null,
       low: top > 55,
       style: { left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` },
-      blurStyle: outline
-        ? { ...outline, ["--blur" as string]: `${blurPx}px` }
-        : {
-            left: `${left - width * 0.18}%`,
-            top: `${top - height * 0.22}%`,
-            width: `${width * 1.36}%`,
-            height: `${height * 1.44}%`,
-            ["--blur" as string]: `${blurPx}px`,
-          },
+      blurStyle: {
+        left: `${left - width * 0.28}%`,
+        top: `${top - height * 0.36}%`,
+        width: `${width * 1.56}%`,
+        height: `${height * 1.72}%`,
+        clipPath: outline && typeof outline.clipPath === "string" ? outline.clipPath : undefined,
+        ["--blur" as string]: `${blurPx}px`,
+        ["--outlineLeft" as string]: outline?.left,
+        ["--outlineTop" as string]: outline?.top,
+        ["--outlineWidth" as string]: outline?.width,
+        ["--outlineHeight" as string]: outline?.height,
+      },
     });
   }
   return drawn;
@@ -260,14 +264,13 @@ function paintBlur(
   for (const box of blurred) {
     ctx.save();
     ctx.beginPath();
+    const left = pct(box.blurStyle.left, width);
+    const top = pct(box.blurStyle.top, height);
+    const boxW = pct(box.blurStyle.width, width);
+    const boxH = pct(box.blurStyle.height, height);
+    ctx.ellipse(left + boxW / 2, top + boxH / 2, boxW / 2, boxH / 2, 0, 0, Math.PI * 2);
     if (box.outline && typeof box.blurStyle.clipPath === "string") {
       addPolygon(ctx, box.blurStyle, width, height);
-    } else {
-      const left = pct(box.blurStyle.left, width);
-      const top = pct(box.blurStyle.top, height);
-      const boxW = pct(box.blurStyle.width, width);
-      const boxH = pct(box.blurStyle.height, height);
-      ctx.ellipse(left + boxW / 2, top + boxH / 2, boxW / 2, boxH / 2, 0, 0, Math.PI * 2);
     }
     ctx.clip();
     ctx.drawImage(soft, 0, 0, width, height);
@@ -276,10 +279,10 @@ function paintBlur(
 }
 
 function addPolygon(ctx: CanvasRenderingContext2D, style: CSSProperties, width: number, height: number) {
-  const left = pct(style.left, width);
-  const top = pct(style.top, height);
-  const boxW = pct(style.width, width);
-  const boxH = pct(style.height, height);
+  const left = pct((style["--outlineLeft" as keyof CSSProperties] as CSSProperties["left"]) ?? style.left, width);
+  const top = pct((style["--outlineTop" as keyof CSSProperties] as CSSProperties["top"]) ?? style.top, height);
+  const boxW = pct((style["--outlineWidth" as keyof CSSProperties] as CSSProperties["width"]) ?? style.width, width);
+  const boxH = pct((style["--outlineHeight" as keyof CSSProperties] as CSSProperties["height"]) ?? style.height, height);
   const match = typeof style.clipPath === "string" ? style.clipPath.match(/polygon\((.*)\)/) : null;
   const points = match?.[1]?.split(",").map((pair) => pair.trim().split(/\s+/)) ?? [];
   points.forEach((pair, index) => {
@@ -337,7 +340,7 @@ function sampleAt(samples: PreviewFace["samples"], t: number): PreviewFace["samp
     const left = ordered[index - 1]!;
     if (t > right.t) continue;
     const mix = (t - left.t) / Math.max(1, right.t - left.t);
-    const contour = mixContour(left.contour, right.contour, mix);
+    const contour = mixContour(left.contour, right.contour, mix) ?? nearestContour(ordered, t);
     return {
       t,
       x: left.x + (right.x - left.x) * mix,
@@ -348,6 +351,21 @@ function sampleAt(samples: PreviewFace["samples"], t: number): PreviewFace["samp
     };
   }
   return last;
+}
+
+function nearestContour(samples: PreviewFace["samples"], t: number): PreviewFace["samples"][number]["contour"] {
+  let best: PreviewFace["samples"][number] | undefined;
+  let distance = Number.POSITIVE_INFINITY;
+  for (const sample of samples) {
+    if (!sample.contour || sample.contour.length < 3) continue;
+    const next = Math.abs(sample.t - t);
+    if (next < distance) {
+      best = sample;
+      distance = next;
+    }
+  }
+  if (!best || distance > HOLD_MS) return undefined;
+  return best.contour;
 }
 
 function mixContour(

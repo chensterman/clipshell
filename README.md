@@ -71,7 +71,7 @@ flowchart TB
 | `packages/compile` | Checks the timeline, plans the ffmpeg command, groups karaoke lines, and follows or blurs faces. |
 | `packages/cli` | The `clip` commands. Shells out to ffmpeg, whisper.cpp, and the face detector. |
 | `apps/preview` | Vite and React page: frame, transport, and timeline. |
-| `vision/detect_faces.py` | Samples frames every 100 ms with SCRFD, including overlapping tiles so a second or cropped face is not skipped, adds a MediaPipe outline when it lands, and prints boxes as JSON. The first face index creates `vision/.venv`, installs the detector packages, and downloads the model files into `vision/models`. |
+| `vision/detect_faces.py` | Samples frames every 100 ms. About every 300 ms it runs SCRFD on the full frame and overlapping tiles, then a MediaPipe outline when it lands. Between those keyframes it tracks each face with CSRT, warps the last outline with the box, and runs a cheap full-frame scan so a newly appeared face forces another tiled detection. Tracks shorter than five samples are dropped. The blur mask uses the outline together with a padded box, then grows before it is feathered. The first face index creates `vision/.venv`, installs the detector packages, and downloads the model files into `vision/models`. |
 
 A project folder looks like this. Anything under `.clip/` or `renders/` is generated and gitignored.
 
