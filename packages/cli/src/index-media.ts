@@ -33,6 +33,27 @@ export async function indexProject(
       issues.push({ code: "output_escapes_project", assetId: id, message: "Cannot write the index inside the project." });
       continue;
     }
+    let probed;
+    try {
+      probed = await probeMedia(abs);
+    } catch (error) {
+      issues.push({
+        code: "probe_failed",
+        assetId: id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      continue;
+    }
+    if (!probed.hasVideo) {
+      if (!probed.hasAudio) {
+        issues.push({
+          code: "asset_no_media",
+          assetId: id,
+          message: `${id} has no video or audio stream.`,
+        });
+      }
+      continue;
+    }
     if (!options.force) {
       const cached = await readCached(indexPath, fileStat.mtimeMs, fileStat.size);
       if (cached) words.push(cached);

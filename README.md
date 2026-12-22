@@ -79,6 +79,7 @@ A project folder looks like this. Anything under `.clip/` or `renders/` is gener
 project/
   reel.yaml
   media/call.mp4
+  media/song.mp3
   .clip/index/call.words.json
   .clip/index/call.faces.json
   .clip/faces/call/f1.jpg
@@ -88,7 +89,7 @@ project/
 
 ## A reel
 
-There is one video track, and clips are hard cuts. You can add a caption track on the same timeline, but it does not make the video longer. `preset` chooses the frame, and an explicit `size` overrides that choice.
+There is one video track, and clips are hard cuts. You can add a caption track and one audio track on the same timeline. Those extra tracks do not make the video longer. `preset` chooses the frame, and an explicit `size` overrides that choice.
 
 | Preset | Size |
 | --- | --- |
@@ -104,6 +105,8 @@ fps: 30
 assets:
   call:
     src: media/call.mp4
+  song:
+    src: media/song.mp3
 tracks:
   - id: story
     kind: video
@@ -118,6 +121,14 @@ tracks:
     kind: caption
     style: karaoke
     lines: []
+  - id: bed
+    kind: audio
+    clips:
+      - id: music
+        asset: song
+        srcInMs: 0
+        srcOutMs: 12000
+        gain: 0.4
 effects:
   - kind: blur_faces
     tracks: [face:f2]
@@ -125,7 +136,7 @@ effects:
     tracks: [face:f1]
 ```
 
-Asset paths have to stay inside the project. `face:f1` is a track id from that asset's face index, which comes from detection and tracking rather than a database of people. `blur_faces` masks the tracks you list, `keep_faces` leaves those tracks sharp, and you can switch a face between those two from the preview. `reframe.follow` pans the frame to one of them. Faces you never name are left as they are.
+Asset paths have to stay inside the project. An audio asset can be an MP3, WAV, M4A, AAC, or OGG file. The preview trims that clip and sets its gain and speed the same way as a video clip, and render mixes it under the picture. `face:f1` is a track id from that asset's face index, which comes from detection and tracking rather than a database of people. `blur_faces` masks the tracks you list, `keep_faces` leaves those tracks sharp, and you can switch a face between those two from the preview. `reframe.follow` pans the frame to one of them. Faces you never name are left as they are.
 
 ## Commands
 
@@ -141,7 +152,7 @@ pnpm clip render reel.yaml
 ```
 
 - **check** validates the file and reports missing media or indexes.
-- **index** writes a word index and a face index for each asset. Pass `--force` to rebuild, or `--model` to point at a different GGML file.
+- **index** writes a word index and a face index for each video asset. Audio-only files are left as they are. Pass `--force` to rebuild, or `--model` to point at a different GGML file.
 - **captions** maps indexed words onto the timeline and writes karaoke lines back into `reel.yaml`. Lines break at about four words.
 - **tighten** jump-cuts silences longer than `--min-silence-ms` (default 400) by rewriting clip bounds. `--dry-run` prints the plan.
 - **preview** serves the browser UI and refreshes when `reel.yaml` or `.clip/index` changes.

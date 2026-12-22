@@ -391,10 +391,15 @@ async function serveFile(req: http.IncomingMessage, res: http.ServerResponse, ab
   createReadStream(abs).pipe(res);
 }
 
-function contentType(file: string): string {
+export function contentType(file: string): string {
   const ext = path.extname(file).toLowerCase();
   if (ext === ".mp4") return "video/mp4";
   if (ext === ".webm") return "video/webm";
+  if (ext === ".mp3") return "audio/mpeg";
+  if (ext === ".wav") return "audio/wav";
+  if (ext === ".m4a") return "audio/mp4";
+  if (ext === ".aac") return "audio/aac";
+  if (ext === ".ogg") return "audio/ogg";
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
   if (ext === ".png") return "image/png";
   return "application/octet-stream";

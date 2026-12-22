@@ -3,6 +3,7 @@ import test from "node:test";
 import type { FaceIndex } from "@clipshell/compile";
 import { parseProject } from "@clipshell/schema";
 import { buildPreviewModel } from "./preview-model.ts";
+import { contentType } from "./preview-server.ts";
 
 const yaml = `
 assets:
@@ -77,4 +78,13 @@ test("preview model places clips, captions, and face roles on one timeline", () 
     model.issues.map((issue) => issue.code),
     [],
   );
+});
+
+test("preview serves audio files with an audio content type", () => {
+  assert.equal(contentType("media/song.mp3"), "audio/mpeg");
+  assert.equal(contentType("media/song.wav"), "audio/wav");
+  assert.equal(contentType("media/song.m4a"), "audio/mp4");
+  assert.equal(contentType("media/song.aac"), "audio/aac");
+  assert.equal(contentType("media/song.ogg"), "audio/ogg");
+  assert.equal(contentType("media/talk.mp4"), "video/mp4");
 });

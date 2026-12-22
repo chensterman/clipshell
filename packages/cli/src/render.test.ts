@@ -236,7 +236,28 @@ test("index reports a missing whisper model before transcribing", async () => {
   const dir = await tempProject();
   try {
     await mkdir(path.join(dir, "media"));
-    await writeFile(path.join(dir, "media", "talk.mp4"), "");
+    await exec("ffmpeg", [
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=red:s=320x240:d=1:r=30",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:duration=1",
+      "-shortest",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:v",
+      "libx264",
+      "-c:a",
+      "aac",
+      path.join(dir, "media", "talk.mp4"),
+    ]);
     await writeFile(
       path.join(dir, "reel.yaml"),
       `
