@@ -432,6 +432,31 @@ export function maskLayout(input: {
   return { width: output.width, height: output.height, frames };
 }
 
+/** Paint, grow, and feather only the face region, then place it on a full frame. */
+export function paintBlurFrame(
+  width: number,
+  height: number,
+  shapes: MaskShape[],
+  dilate: number,
+  feather: number,
+  into?: Buffer,
+): Buffer {
+  const pixels = into ?? Buffer.alloc(width * height);
+  pixels.fill(0);
+  if (shapes.length === 0) return pixels;
+  const pad = Math.max(1, Math.round(dilate)) + 2 * Math.max(1, Math.round(feather)) + 1;
+  const box = shapeBounds(shapes, width, height, pad);
+  if (!box) return pixels;
+  const roiW = box.x1 - box.x0 + 1;
+  const roiH = box.y1 - box.y0 + 1;
+  const local = shapes.map((shape) => shiftShape(shape, -box.x0, -box.y0));
+  const grown = featherMask(dilateMask(paintMask(roiW, roiH, local), roiW, roiH, dilate), roiW, roiH, feather);
+  for (let y = 0; y < roiH; y += 1) {
+    grown.copy(pixels, (box.y0 + y) * width + box.x0, y * roiW, y * roiW + roiW);
+  }
+  return pixels;
+}
+
 export function paintMask(width: number, height: number, shapes: MaskShape[]): Buffer {
   const pixels = Buffer.alloc(width * height);
   for (const shape of shapes) {
@@ -456,6 +481,47 @@ export function paintMask(width: number, height: number, shapes: MaskShape[]): B
     }
   }
   return pixels;
+}
+
+function shapeBounds(
+  shapes: MaskShape[],
+  width: number,
+  height: number,
+  pad: number,
+): { x0: number; y0: number; x1: number; y1: number } | undefined {
+  let x0 = width;
+  let y0 = height;
+  let x1 = -1;
+  let y1 = -1;
+  for (const shape of shapes) {
+    if (shape.kind === "polygon") {
+      for (const point of shape.points) {
+        x0 = Math.min(x0, point.x);
+        y0 = Math.min(y0, point.y);
+        x1 = Math.max(x1, point.x);
+        y1 = Math.max(y1, point.y);
+      }
+      continue;
+    }
+    x0 = Math.min(x0, shape.x);
+    y0 = Math.min(y0, shape.y);
+    x1 = Math.max(x1, shape.x + shape.w);
+    y1 = Math.max(y1, shape.y + shape.h);
+  }
+  if (x1 < x0 || y1 < y0) return undefined;
+  return {
+    x0: Math.max(0, Math.floor(x0) - pad),
+    y0: Math.max(0, Math.floor(y0) - pad),
+    x1: Math.min(width - 1, Math.ceil(x1) + pad),
+    y1: Math.min(height - 1, Math.ceil(y1) + pad),
+  };
+}
+
+function shiftShape(shape: MaskShape, dx: number, dy: number): MaskShape {
+  if (shape.kind === "polygon") {
+    return { kind: "polygon", points: shape.points.map((point) => ({ x: point.x + dx, y: point.y + dy })) };
+  }
+  return { kind: "ellipse", x: shape.x + dx, y: shape.y + dy, w: shape.w, h: shape.h };
 }
 
 function paintPolygon(pixels: Buffer, width: number, height: number, points: Point[]): void {

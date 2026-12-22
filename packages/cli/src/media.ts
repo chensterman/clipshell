@@ -82,10 +82,18 @@ export function runCapture(
   });
 }
 
-export function runFfmpeg(args: string[], onStderr?: (chunk: string) => void): Promise<void> {
+export function runFfmpeg(
+  args: string[],
+  onStderr?: (chunk: string) => void,
+  writeStdin?: (stdin: NodeJS.WritableStream) => Promise<void>,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn("ffmpeg", args, { stdio: [writeStdin ? "pipe" : "ignore", "ignore", "pipe"] });
     const chunks: string[] = [];
+    if (!child.stderr) {
+      reject(new Error("ffmpeg did not open stderr."));
+      return;
+    }
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
       chunks.push(chunk);
@@ -94,13 +102,27 @@ export function runFfmpeg(args: string[], onStderr?: (chunk: string) => void): P
     child.on("error", (error: NodeJS.ErrnoException) => {
       reject(error.code === "ENOENT" ? new Error("ffmpeg is not on PATH.") : error);
     });
-    child.on("close", (code) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      const tail = chunks.join("").trim().split("\n").slice(-20).join("\n");
-      reject(new Error(tail || `ffmpeg exited ${code}`));
+    const encoded = new Promise<void>((done, fail) => {
+      child.on("close", (code) => {
+        if (code === 0) {
+          done();
+          return;
+        }
+        const tail = chunks.join("").trim().split("\n").slice(-20).join("\n");
+        fail(new Error(tail || `ffmpeg exited ${code}`));
+      });
     });
+    const pumped = writeStdin && child.stdin
+      ? writeStdin(child.stdin).finally(() => {
+          child.stdin?.end();
+        })
+      : Promise.resolve();
+    Promise.all([encoded, pumped]).then(
+      () => resolve(),
+      (error: unknown) => {
+        child.kill("SIGKILL");
+        reject(error);
+      },
+    );
   });
 }

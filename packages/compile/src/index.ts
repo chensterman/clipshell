@@ -12,6 +12,7 @@ export {
   linkDetections,
   mapBox,
   maskLayout,
+  paintBlurFrame,
   paintMask,
   parseFaceRef,
   sampleBox,
@@ -20,6 +21,7 @@ export {
   type FaceDetection,
   type FaceIndex,
   type FaceTrack,
+  type MaskShape,
   type FollowPlan,
 } from "./faces.ts";
 export { checkProject, type AssetFacts } from "./check.ts";

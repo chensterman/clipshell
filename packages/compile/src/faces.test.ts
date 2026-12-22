@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseProject, type Project } from "@clipshell/schema";
 import { checkProject } from "./check.ts";
-import { blurRadius, dilateMask, featherMask, followPlan, linkDetections, paintMask, sampleBox, sampleContour, type FaceIndex } from "./faces.ts";
+import { blurRadius, dilateMask, featherMask, followPlan, linkDetections, paintBlurFrame, paintMask, sampleBox, sampleContour, type FaceIndex } from "./faces.ts";
 import { planRender } from "./plan.ts";
 
 function project(yaml: string): Project {
@@ -118,6 +118,16 @@ test("dilating a mask grows the painted region", () => {
   const grown = dilateMask(hard, 20, 20, 2);
   assert.equal(hard[9 * 20 + 4], 0);
   assert.equal(grown[9 * 20 + 4], 255);
+});
+
+test("a face-region blur frame matches the full-frame mask", () => {
+  const shapes = [
+    { kind: "ellipse" as const, x: 8, y: 10, w: 10, h: 12 },
+    { kind: "polygon" as const, points: [{ x: 10, y: 11 }, { x: 16, y: 11 }, { x: 13, y: 20 }] },
+  ];
+  const full = featherMask(dilateMask(paintMask(40, 40, shapes), 40, 40, 2), 40, 40, 3);
+  const roi = paintBlurFrame(40, 40, shapes, 2, 3);
+  assert.deepEqual([...roi], [...full]);
 });
 
 test("feathering softens the mask edge", () => {

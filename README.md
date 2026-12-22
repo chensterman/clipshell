@@ -156,7 +156,7 @@ pnpm clip render reel.yaml
 - **captions** maps indexed words onto the timeline and writes karaoke lines back into `reel.yaml`. Lines break at about four words.
 - **tighten** jump-cuts silences longer than `--min-silence-ms` (default 400) by rewriting clip bounds. `--dry-run` prints the plan.
 - **preview** serves the browser UI and refreshes when `reel.yaml` or `.clip/index` changes.
-- **render** burns a file with ffmpeg. `--profile preview` is half resolution and `--profile final` is the project size, written to `renders/preview.mp4` unless you pass `--out`.
+- **render** burns a file with ffmpeg. `--profile preview` is half resolution and `--profile final` is the project size, written to `renders/preview.mp4` unless you pass `--out`. Face blur is painted a frame at a time with OpenCV and piped into ffmpeg, so the render does not write a full-size mask file.
 
 `pnpm test` runs the schema, compile, and CLI tests, and `pnpm typecheck` covers the packages. The preview app typechecks separately with `pnpm exec tsc -p apps/preview/tsconfig.json --noEmit`.
 

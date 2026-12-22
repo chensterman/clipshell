@@ -1,18 +1,18 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   faceDetectionSchema,
   faceIndexSchema,
   linkDetections,
-  dilateMask,
-  featherMask,
   maskLayout,
   outputSize,
-  paintMask,
+  paintBlurFrame,
   type FaceIndex,
   type FaceTrack,
+  type MaskShape,
   type RenderProfile,
 } from "@clipshell/compile";
 import type { Project } from "@clipshell/schema";
@@ -69,36 +69,115 @@ export async function buildFaceIndex(input: {
   };
 }
 
-export async function writeBlurMask(
+export function blurMaskLayout(
   project: Project,
-  projectDir: string,
   faces: Record<string, FaceIndex>,
   profile: RenderProfile,
-  dryRun: boolean,
-): Promise<string | undefined> {
+): { width: number; height: number; frames: MaskShape[][]; dilate: number; feather: number } | undefined {
   const output = outputSize(project, profile);
   const layout = maskLayout({ project, faces, output });
   if (layout.frames.length === 0) return undefined;
-  const rel = path.join(".clip", "work", "blur-mask.raw");
-  const abs = path.resolve(projectDir, rel);
-  if (!dryRun) {
-    await mkdir(path.dirname(abs), { recursive: true });
-    const handle = await open(abs, "w");
-    try {
-      const feather = Math.max(4, Math.round(layout.height / 90));
-      const dilate = Math.max(3, Math.round(layout.height / 140));
-      let last = featherMask(dilateMask(paintMask(layout.width, layout.height, []), layout.width, layout.height, dilate), layout.width, layout.height, feather);
-      for (const frame of layout.frames) {
-        last = featherMask(dilateMask(paintMask(layout.width, layout.height, frame), layout.width, layout.height, dilate), layout.width, layout.height, feather);
-        await handle.write(last);
-      }
-      await handle.write(last);
-      await handle.write(last);
-    } finally {
-      await handle.close();
+  return {
+    width: layout.width,
+    height: layout.height,
+    frames: layout.frames,
+    dilate: Math.max(3, Math.round(layout.height / 140)),
+    feather: Math.max(4, Math.round(layout.height / 90)),
+  };
+}
+
+export async function streamBlurMask(
+  layout: { width: number; height: number; frames: MaskShape[][]; dilate: number; feather: number },
+  stdin: NodeJS.WritableStream,
+  onProgress?: (done: number, total: number) => void,
+): Promise<void> {
+  const python = await maskPython().catch(() => undefined);
+  if (python) {
+    await streamBlurMaskCv(python, layout, stdin, onProgress);
+    return;
+  }
+  await streamBlurMaskJs(layout, stdin, onProgress);
+}
+
+async function streamBlurMaskCv(
+  python: string,
+  layout: { width: number; height: number; frames: MaskShape[][]; dilate: number; feather: number },
+  stdin: NodeJS.WritableStream,
+  onProgress?: (done: number, total: number) => void,
+): Promise<void> {
+  const script = path.join(repoRoot(), "vision", "paint_mask.py");
+  const child = spawn(python, [script], { stdio: ["pipe", "pipe", "pipe"] });
+  if (!child.stdin || !child.stdout || !child.stderr) {
+    child.kill("SIGKILL");
+    throw new Error("The mask painter did not open its pipes.");
+  }
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    const match = /mask (\d+)\/(\d+)/.exec(chunk);
+    if (match && onProgress) onProgress(Number(match[1]), Number(match[2]));
+  });
+  const painted = new Promise<void>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`mask painter exited ${code}`));
+    });
+  });
+  child.stdout.on("data", (chunk: Buffer) => {
+    if (!stdin.write(chunk)) child.stdout.pause();
+  });
+  stdin.on("drain", () => child.stdout.resume());
+  const ended = new Promise<void>((resolve, reject) => {
+    child.stdout.on("end", resolve);
+    child.stdout.on("error", reject);
+  });
+  await writeFrame(child.stdin, Buffer.from(`${JSON.stringify({
+    width: layout.width,
+    height: layout.height,
+    dilate: layout.dilate,
+    feather: layout.feather,
+    frames: layout.frames.length,
+  })}\n`));
+  for (const shapes of layout.frames) {
+    await writeFrame(child.stdin, Buffer.from(`${JSON.stringify(shapes)}\n`));
+  }
+  child.stdin.end();
+  await Promise.all([painted, ended]);
+}
+
+async function streamBlurMaskJs(
+  layout: { width: number; height: number; frames: MaskShape[][]; dilate: number; feather: number },
+  stdin: NodeJS.WritableStream,
+  onProgress?: (done: number, total: number) => void,
+): Promise<void> {
+  const frame = Buffer.alloc(layout.width * layout.height);
+  const total = layout.frames.length;
+  for (let index = 0; index < total; index += 1) {
+    paintBlurFrame(layout.width, layout.height, layout.frames[index] ?? [], layout.dilate, layout.feather, frame);
+    await writeFrame(stdin, frame);
+    if (onProgress && (index === 0 || (index + 1) % 50 === 0 || index + 1 === total)) {
+      onProgress(index + 1, total);
     }
   }
-  return abs;
+}
+
+function writeFrame(stdin: NodeJS.WritableStream, frame: Buffer): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onError = (error: Error) => {
+      stdin.off("error", onError);
+      reject(error);
+    };
+    stdin.once("error", onError);
+    if (stdin.write(frame)) {
+      stdin.off("error", onError);
+      resolve();
+      return;
+    }
+    stdin.once("drain", () => {
+      stdin.off("error", onError);
+      resolve();
+    });
+  });
 }
 
 async function writeStill(
@@ -175,6 +254,12 @@ async function fileSha256(file: string): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+async function maskPython(): Promise<string> {
+  const python = await detectorPython();
+  await runCapture(python, ["-c", "import cv2, numpy"]);
+  return python;
 }
 
 async function detectorPython(): Promise<string> {

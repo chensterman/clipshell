@@ -26,7 +26,7 @@ import {
   type Issue,
   type Project,
 } from "@clipshell/schema";
-import { faceIndexRel, readFaceFile, writeBlurMask } from "./faces-media.ts";
+import { blurMaskLayout, faceIndexRel, readFaceFile, streamBlurMask } from "./faces-media.ts";
 import { indexProject, wordIndexRel } from "./index-media.ts";
 import { startPreview } from "./preview-server.ts";
 import { detectVideoEncoder, probeMedia, runFfmpeg } from "./media.ts";
@@ -186,10 +186,11 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
     Object.entries(facts).map(([id, fact]) => [id, fact.hasAudio === true]),
   );
   const assPath = await writeCaptions(loaded.project, projectDir, parsed.flags.dryRun);
-  const maskPath =
+  const mask =
     facePolicy(loaded.project).blur.size > 0
-      ? await writeBlurMask(loaded.project, projectDir, faces, parsed.flags.profile, parsed.flags.dryRun)
+      ? blurMaskLayout(loaded.project, faces, parsed.flags.profile)
       : undefined;
+  const maskPath = mask ? "pipe:0" : undefined;
   let encoder: VideoEncoder = parsed.flags.profile === "final" ? await detectVideoEncoder() : "libx264";
   let plan = planRender({
     project: loaded.project,
@@ -219,8 +220,19 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
 
   await mkdir(path.dirname(output.abs), { recursive: true });
   const log = parsed.flags.json ? undefined : stderr;
+  const encode = (args: string[]) =>
+    runFfmpeg(
+      args,
+      log,
+      mask
+        ? (stdin) =>
+            streamBlurMask(mask, stdin, parsed.flags.json ? undefined : (done, total) => {
+              stderr(`mask ${done}/${total}\n`);
+            })
+        : undefined,
+    );
   try {
-    await runFfmpeg(plan.args, log);
+    await encode(plan.args);
   } catch (error) {
     if (encoder !== "h264_videotoolbox") {
       return emit(stdout, stderr, parsed.flags.json, { ok: false, issues: [renderIssue(error, assPath)] });
@@ -239,7 +251,7 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
     });
     stderr("VideoToolbox encode failed. Retrying with libx264.\n");
     try {
-      await runFfmpeg(plan.args, log);
+      await encode(plan.args);
     } catch (fallback) {
       return emit(stdout, stderr, parsed.flags.json, { ok: false, issues: [renderIssue(fallback, assPath)] });
     }
