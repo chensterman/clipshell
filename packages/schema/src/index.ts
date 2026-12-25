@@ -56,7 +56,7 @@ export const trackSchema = z.discriminatedUnion("kind", [videoTrackSchema, capti
 
 export const blurFacesEffectSchema = z.object({
   kind: z.literal("blur_faces"),
-  tracks: z.array(faceRefSchema).min(1),
+  tracks: z.array(faceRefSchema),
   strength: z.number().int().min(1).max(96).default(56),
 });
 
@@ -174,9 +174,22 @@ export function setFaceRole(project: Project, face: string, role: "blur" | "keep
   }
   (role === "blur" ? blur : keep).push(face);
   const effects: Effect[] = [];
-  if (blur.length > 0) effects.push({ kind: "blur_faces", tracks: blur, strength });
+  if (blur.length > 0 || strength !== 56) effects.push({ kind: "blur_faces", tracks: blur, strength });
   if (keep.length > 0) effects.push({ kind: "keep_faces", tracks: keep });
   return { ...project, effects };
+}
+
+/** Set the face-blur radius. Creates a blur effect when the reel does not have one yet. */
+export function applyBlurStrength(project: Project, strength: number): Project {
+  const next = Math.min(96, Math.max(1, Math.round(strength)));
+  const current = project.effects.find((effect) => effect.kind === "blur_faces");
+  if (current?.kind === "blur_faces") {
+    return {
+      ...project,
+      effects: project.effects.map((effect) => (effect.kind === "blur_faces" ? { ...effect, strength: next } : effect)),
+    };
+  }
+  return { ...project, effects: [...project.effects, { kind: "blur_faces", tracks: [], strength: next }] };
 }
 
 const MIN_CLIP_MS = 100;

@@ -11,6 +11,9 @@ export function Frame(props: {
   selectedFace: string | null;
   size: [number, number];
   blurStrength: number;
+  showBoxes: boolean;
+  showBlur: boolean;
+  showSafe: boolean;
   caption: CaptionStyle | null;
   captionFonts: string[];
   onCaption: (style: CaptionStyle) => void;
@@ -36,6 +39,7 @@ export function Frame(props: {
   const [openFace, setOpenFace] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const boxes = clip && crop ? boxesFor(props.faces, clip.asset, sourceT, crop, props.selectedFace, blurPx) : [];
+  const blurBoxes = props.showBlur ? boxes : boxes.map((box) => ({ ...box, blur: false }));
   const openBox = boxes.find((box) => box.id === openFace);
   const safe = safeBands(props.size);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -48,7 +52,7 @@ export function Frame(props: {
       if (canvas) canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
-    const paint = () => paintBlur(canvas, screen, video, clip, crop, boxes, blurPx);
+    const paint = () => paintBlur(canvas, screen, video, clip, crop, blurBoxes, blurPx);
     paint();
     video.addEventListener("seeked", paint);
     video.addEventListener("loadeddata", paint);
@@ -59,7 +63,7 @@ export function Frame(props: {
       video.removeEventListener("loadeddata", paint);
       observer.disconnect();
     };
-  }, [boxes, blurPx, clip, crop, inGap, playheadMs, props.videoRef]);
+  }, [blurBoxes, blurPx, clip, crop, inGap, playheadMs, props.videoRef]);
 
   return (
     <div className="phone">
@@ -75,7 +79,14 @@ export function Frame(props: {
           />
         ) : null}
         <canvas ref={canvasRef} className="faceblur-canvas" />
-        {boxes.map((box) => (
+        {props.showSafe ? (
+          <>
+            <div className="guide" style={{ top: `${safe.top * 100}%` }} />
+            <div className="guide middle" />
+            <div className="guide" style={{ bottom: `${safe.bottom * 100}%` }} />
+          </>
+        ) : null}
+        {props.showBoxes ? boxes.map((box) => (
           <div
             key={box.id}
             ref={openFace === box.id ? boxRef : undefined}
@@ -86,8 +97,8 @@ export function Frame(props: {
               setOpenFace((current) => current === box.id ? null : box.id);
             }}
           />
-        ))}
-        {openBox ? (
+        )) : null}
+        {props.showBoxes && openBox ? (
           <FaceRole
             screenRef={screenRef}
             boxRef={boxRef}

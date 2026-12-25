@@ -407,6 +407,33 @@ h2 {
   max-height: calc(100vh - 140px);
 }
 
+.overlay-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.chip {
+  border: 1px solid #34302b;
+  background: #1c1916;
+  color: #cbbbaa;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.chip.on { border-color: #e7b089; color: #f4efe6; background: #2a221c; }
+.blur-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: #cbbbaa;
+  font-size: 12px;
+}
+.blur-size input[type="range"] { width: 140px; accent-color: #e7b089; }
+.blur-size span { min-width: 24px; color: #f4efe6; font-variant-numeric: tabular-nums; }
+
 .track {
   position: relative;
   display: flex;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyCaptionStyle, applyClipPatch, clipContentMs, parseProject, setFaceRole, snapCaption, timelineDurationMs, writeProject } from "./index.ts";
+import { applyBlurStrength, applyCaptionStyle, applyClipPatch, clipContentMs, parseProject, setFaceRole, snapCaption, timelineDurationMs, writeProject } from "./index.ts";
 
 const reel = `
 preset: reel
@@ -169,6 +169,19 @@ effects:
   const back = setFaceRole(next, "face:f2", "keep");
   assert.deepEqual(back?.effects.find((effect) => effect.kind === "blur_faces"), undefined);
   assert.deepEqual(back?.effects.find((effect) => effect.kind === "keep_faces")?.tracks, ["face:f1", "face:f2"]);
+});
+
+test("applyBlurStrength writes a clamped radius onto the blur effect", () => {
+  const parsed = parseProject(reel);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const next = applyBlurStrength(parsed.project, 80);
+  const blur = next.effects.find((effect) => effect.kind === "blur_faces");
+  assert.equal(blur?.kind, "blur_faces");
+  if (blur?.kind === "blur_faces") assert.equal(blur.strength, 80);
+  const capped = applyBlurStrength(next, 200);
+  const cappedBlur = capped.effects.find((effect) => effect.kind === "blur_faces");
+  if (cappedBlur?.kind === "blur_faces") assert.equal(cappedBlur.strength, 96);
 });
 
 test("gain and speed default to 1, and speed shortens the timeline", () => {
