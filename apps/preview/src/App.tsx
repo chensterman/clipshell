@@ -97,6 +97,8 @@ export function App() {
       if (hydrate) {
         const saved = (await fetch("/api/session").then((item) => item.json())) as Session;
         if (!cancelled) setSession({ playheadMs: saved.playheadMs ?? 0, selection: saved.selection ?? null });
+      } else {
+        refreshWordSelection(body);
       }
     };
     void load(true).then(() => {
@@ -327,10 +329,26 @@ export function App() {
       if (!response.ok) return;
       return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
     }).then((body) => {
-      if (body?.clips) setModel(body);
+      if (body?.clips) {
+        setModel(body);
+        refreshWordSelection(body);
+      }
     }).catch(() => {});
   }
   undoRef.current = undoEdit;
+
+  function refreshWordSelection(next: PreviewModel) {
+    const current = sessionRef.current;
+    const selection = current.selection;
+    if (selection?.kind !== "word" || selection.t0 == null || selection.word?.includes(" ")) return;
+    const match = next.lines.flatMap((line) => line.words.map((word) => ({ lineId: line.id, word }))).find((item) => item.word.t0 === selection.t0);
+    if (!match) {
+      commit({ ...current, selection: null }, true);
+      return;
+    }
+    if (match.word.w === selection.word && match.lineId === selection.lineId) return;
+    commit({ ...current, selection: { ...selection, lineId: match.lineId, word: match.word.w, t1: match.word.t1 } }, true);
+  }
 
   function saveClip(patch: { id: string; srcInMs?: number; srcOutMs?: number; gapBeforeMs?: number; gain?: number; speed?: number }) {
     setModel((current) => {
