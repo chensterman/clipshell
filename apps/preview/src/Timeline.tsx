@@ -288,11 +288,6 @@ export function Timeline(props: {
         }
         suppressClick.current = true;
       }}
-      onKeyDown={(event) => {
-        const step = event.shiftKey ? 1000 : 100;
-        if (event.key === "ArrowRight") props.onSeek(Math.min(props.durationMs, props.playheadMs + step));
-        if (event.key === "ArrowLeft") props.onSeek(Math.max(0, props.playheadMs - step));
-      }}
     >
       <div className="lane clips">
         {clips.map((clip) => (
