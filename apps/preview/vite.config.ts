@@ -13,6 +13,7 @@ export default defineConfig({
       "/api": api,
       "/media": api,
       "/stills": api,
+      "/renders": api,
     },
   },
 });

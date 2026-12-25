@@ -40,7 +40,7 @@ type Io = {
 
 export async function startPreview(io: Io): Promise<number> {
   const clients = new Set<http.ServerResponse>();
-  const job = { kind: "" as "" | "index", state: "idle" as "idle" | "running" | "error", message: "" };
+  const job = { kind: "" as "" | "index" | "render", state: "idle" as "idle" | "running" | "error", message: "", output: "" };
   const server = http.createServer((req, res) => {
     void handle(io, clients, job, req, res).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
@@ -94,7 +94,7 @@ export async function startPreview(io: Io): Promise<number> {
   return 0;
 }
 
-type PreviewJob = { kind: "" | "index"; state: "idle" | "running" | "error"; message: string };
+type PreviewJob = { kind: "" | "index" | "render"; state: "idle" | "running" | "error"; message: string; output: string };
 
 async function handle(
   io: Io,
@@ -138,6 +138,49 @@ async function handle(
     broadcast(clients, "job");
     broadcast(clients, "project");
     sendJson(res, job.state === "error" ? 500 : 200, { ok: job.state !== "error", message: job.message });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/render") {
+    if (job.state === "running") {
+      sendJson(res, 409, { ok: false, message: "The preview is already busy." });
+      return;
+    }
+    const body = await readBody(req);
+    let json: { profile?: unknown } = {};
+    try {
+      json = body ? JSON.parse(body) as { profile?: unknown } : {};
+    } catch {
+      sendJson(res, 400, { ok: false, message: "Render request was not valid JSON." });
+      return;
+    }
+    const profile = json.profile === "final" ? "final" : "preview";
+    const output = profile === "final" ? "renders/final.mp4" : "renders/preview.mp4";
+    job.kind = "render";
+    job.state = "running";
+    job.message = profile === "final" ? "Rendering the full-size file…" : "Rendering a preview file…";
+    job.output = "";
+    broadcast(clients, "job");
+    try {
+      await runRender(io.file, profile, output);
+      job.state = "idle";
+      job.message = "";
+      job.output = output;
+    } catch (error) {
+      job.state = "error";
+      job.message = error instanceof Error ? error.message : String(error);
+    }
+    broadcast(clients, "job");
+    sendJson(res, job.state === "error" ? 500 : 200, { ok: job.state !== "error", message: job.message, output: job.output });
+    return;
+  }
+  if (req.method === "GET" && url.pathname.startsWith("/renders/")) {
+    const name = segment(url.pathname.slice("/renders/".length));
+    const abs = name ? resolveInside(io.projectDir, path.join("renders", name)) : null;
+    if (!abs) {
+      sendJson(res, 404, { ok: false, message: "Missing render." });
+      return;
+    }
+    await serveFile(req, res, abs);
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/project") {
@@ -405,6 +448,27 @@ async function exists(file: string): Promise<boolean> {
 
 function broadcast(clients: Set<http.ServerResponse>, event: string): void {
   for (const client of clients) client.write(`event: ${event}\ndata: refresh\n\n`);
+}
+
+function runRender(file: string, profile: "preview" | "final", output: string): Promise<void> {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs");
+  const cli = path.join(root, "packages", "cli", "src", "main.ts");
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [tsx, cli, "render", file, "--profile", profile, "--out", output, "--json"], {
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `Render failed with code ${code ?? "unknown"}.`));
+    });
+  });
 }
 
 /** Place caption words on the timeline again after a clip's speed or source range changes. */

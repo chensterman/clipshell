@@ -11,7 +11,8 @@ export function App() {
   const [showBoxes, setShowBoxes] = useState(true);
   const [showBlur, setShowBlur] = useState(true);
   const [showSafe, setShowSafe] = useState(false);
-  const [job, setJob] = useState<{ kind: string; state: string; message: string }>({ kind: "", state: "idle", message: "" });
+  const [job, setJob] = useState<{ kind: string; state: string; message: string; output?: string }>({ kind: "", state: "idle", message: "" });
+  const [renderProfile, setRenderProfile] = useState<"preview" | "final">("preview");
   const videoRef = useRef<HTMLVideoElement>(null);
   const bedRef = useRef<HTMLAudioElement>(null);
   const graph = useRef<{ ctx: AudioContext; videoGain: GainNode; bedGain: GainNode } | null>(null);
@@ -94,11 +95,11 @@ export function App() {
       void load(false);
     });
     events.addEventListener("job", () => {
-      void fetch("/api/job").then((item) => item.json()).then((body: { kind: string; state: string; message: string }) => {
+      void fetch("/api/job").then((item) => item.json()).then((body: { kind: string; state: string; message: string; output?: string }) => {
         if (!cancelled) setJob(body);
       });
     });
-    void fetch("/api/job").then((item) => item.json()).then((body: { kind: string; state: string; message: string }) => {
+    void fetch("/api/job").then((item) => item.json()).then((body: { kind: string; state: string; message: string; output?: string }) => {
       if (!cancelled) setJob(body);
     });
     return () => {
@@ -331,6 +332,18 @@ export function App() {
     }).catch(() => {});
   }
 
+  async function runRender() {
+    setJob({ kind: "render", state: "running", message: renderProfile === "final" ? "Rendering the full-size file…" : "Rendering a preview file…" });
+    const response = await fetch("/api/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: renderProfile }),
+    });
+    const body = (await response.json()) as { ok?: boolean; message?: string; output?: string };
+    if (!response.ok) setJob({ kind: "render", state: "error", message: body.message ?? "Render failed." });
+    else setJob({ kind: "", state: "idle", message: "", output: body.output });
+  }
+
   async function runIndex() {
     setJob({ kind: "index", state: "running", message: "Indexing words and faces…" });
     const response = await fetch("/api/index", { method: "POST" });
@@ -396,6 +409,16 @@ export function App() {
         <img className="logo" src="/logo.svg" alt="" width={22} height={22} />
         <p className="mark">Clipshell</p>
         <h1>{model.file}</h1>
+        <span className="transport-gap" />
+        <label className="render-profile">
+          Export
+          <select value={renderProfile} onChange={(event) => setRenderProfile(event.target.value === "final" ? "final" : "preview")}>
+            <option value="preview">Preview size</option>
+            <option value="final">Full size</option>
+          </select>
+        </label>
+        <button type="button" className="chip" disabled={job.state === "running"} onClick={() => void runRender()}>Render</button>
+        {job.output ? <a className="chip" href={`/${job.output}`}>Open {job.output}</a> : null}
       </header>
       {job.state === "running" ? <p className="banner">{job.message || "Working…"}</p> : null}
       {job.state === "error" ? <p className="banner">{job.message}</p> : null}
