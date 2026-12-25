@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyBlurStrength, applyCaptionStyle, applyClipPatch, clipContentMs, parseProject, setFaceRole, snapCaption, splitClip, timelineDurationMs, writeProject } from "./index.ts";
+import { applyBlurStrength, applyCaptionStyle, applyCaptionWord, applyClipPatch, clipContentMs, parseProject, setFaceRole, snapCaption, splitClip, timelineDurationMs, writeProject } from "./index.ts";
 
 const reel = `
 preset: reel
@@ -60,6 +60,28 @@ ${reel}
   if (!result.ok) return;
   assert.equal(result.project.tracks[1]?.kind, "caption");
   assert.equal(timelineDurationMs(result.project), 2700);
+});
+
+test("applyCaptionWord rewrites one word and leaves the timing", () => {
+  const parsed = parseProject(`
+${reel}
+  - id: captions
+    kind: caption
+    lines:
+      - id: l1
+        words:
+          - { t0: 0, t1: 400, w: hello }
+          - { t0: 400, t1: 800, w: there }
+`);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const next = applyCaptionWord(parsed.project, "l1", 400, "world");
+  const line = next?.tracks.find((track) => track.kind === "caption");
+  assert.equal(line?.kind, "caption");
+  if (line?.kind !== "caption") return;
+  assert.equal(line.lines[0]?.words[1]?.w, "world");
+  assert.equal(line.lines[0]?.words[1]?.t0, 400);
+  assert.equal(applyCaptionWord(parsed.project, "l1", 400, "  "), undefined);
 });
 
 test("parse rejects a caption track shaped like video, and a float timestamp", () => {

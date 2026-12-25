@@ -8,7 +8,7 @@ import { probeMedia } from "./media.ts";
 import { buildPreviewModel, type PreviewModel } from "./preview-model.ts";
 import { faceIndexRel, readFaceFile } from "./faces-media.ts";
 import { resolveInside, withCaptions, wordIndexSchema, type AssetFacts, type FaceIndex, type WordIndex } from "@clipshell/compile";
-import { applyBlurStrength, applyCaptionStyle, applyClipPatch, captionStyleSchema, isVideoTrack, parseProject, setFaceRole, splitClip, writeProject, type Project } from "@clipshell/schema";
+import { applyBlurStrength, applyCaptionStyle, applyCaptionWord, applyClipPatch, captionStyleSchema, isVideoTrack, parseProject, setFaceRole, splitClip, writeProject, type Project } from "@clipshell/schema";
 import { indexProject, wordIndexRel } from "./index-media.ts";
 import { z } from "zod";
 
@@ -190,6 +190,29 @@ async function handle(
   }
   if (req.method === "GET" && url.pathname === "/api/session") {
     sendJson(res, 200, await readSession(io.projectDir));
+    return;
+  }
+  if (req.method === "PUT" && url.pathname === "/api/caption-word") {
+    const body = await readBody(req);
+    let json: { lineId?: unknown; t0?: unknown; w?: unknown };
+    try {
+      json = JSON.parse(body) as { lineId?: unknown; t0?: unknown; w?: unknown };
+    } catch {
+      sendJson(res, 400, { ok: false, message: "Caption word was not valid JSON." });
+      return;
+    }
+    if (typeof json.lineId !== "string" || typeof json.t0 !== "number" || typeof json.w !== "string") {
+      sendJson(res, 400, { ok: false, message: "Caption word needs a line id, a start time, and text." });
+      return;
+    }
+    const project = await loadProject(io.file);
+    const next = project ? applyCaptionWord(project, json.lineId, Math.round(json.t0), json.w) : undefined;
+    if (!next) {
+      sendJson(res, 400, { ok: false, message: "That caption word is not on this reel." });
+      return;
+    }
+    await writeFile(io.file, writeProject(next));
+    sendJson(res, 200, { ok: true });
     return;
   }
   if (req.method === "PUT" && url.pathname === "/api/caption-style") {
