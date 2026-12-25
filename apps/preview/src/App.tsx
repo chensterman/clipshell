@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Frame, frameStyle } from "./Frame.tsx";
 import { Timeline } from "./Timeline.tsx";
-import { clipAt, clock, sourceSeconds, timelineFromSource, type CaptionStyle, type PreviewClip, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
+import { clipAt, clock, facePresence, sourceSeconds, timelineFromSource, type CaptionStyle, type PreviewClip, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
 
 export function App() {
   const [model, setModel] = useState<PreviewModel | null>(null);
@@ -301,14 +301,19 @@ export function App() {
   }
 
   function saveFaceRole(face: string, role: "blur" | "keep") {
+    saveFaceRoles([face], role);
+  }
+
+  function saveFaceRoles(faces: string[], role: "blur" | "keep") {
+    const chosen = new Set(faces);
     setModel((current) => current ? {
       ...current,
-      faces: current.faces.map((item) => item.id === face ? { ...item, role } : item),
+      faces: current.faces.map((item) => chosen.has(item.id) ? { ...item, role } : item),
     } : current);
-    void fetch("/api/face-role", {
+    void fetch("/api/face-roles", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ face, role }),
+      body: JSON.stringify({ faces, role }),
     }).then((response) => {
       if (!response.ok) return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
       return null;
@@ -391,6 +396,42 @@ export function App() {
               <span>{clock(item.contentInMs)}–{clock(item.timelineOutMs)}</span>
             </button>
           ))}
+          <h2>Faces</h2>
+          {faces.length === 0 ? <p className="hint">No faces indexed yet.</p> : null}
+          {faces.length > 0 ? (
+            <div className="face-bulk">
+              <button type="button" className="chip" onClick={() => saveFaceRoles(faces.filter((face) => face.role === "open").map((face) => face.id), "blur")}>Blur unnamed</button>
+              <button type="button" className="chip" onClick={() => saveFaceRoles(faces.map((face) => face.id), "blur")}>Blur all</button>
+              <button type="button" className="chip" onClick={() => saveFaceRoles(faces.map((face) => face.id), "keep")}>Keep all</button>
+            </div>
+          ) : null}
+          {faces.map((face) => {
+            const presence = facePresence(face, model.clips, model.durationMs);
+            const selected = selection?.kind === "face" && selection.face === face.id;
+            return (
+              <div key={`${face.assetId}-${face.id}`} className={selected ? "face on" : "face"}>
+                <button
+                  type="button"
+                  className="face-jump"
+                  onClick={() => {
+                    const t0 = presence?.t0 ?? playhead;
+                    movePlayhead(t0, { kind: "face", face: face.id, assetId: face.assetId, t0, t1: presence?.t1 ?? t0 }, true);
+                  }}
+                >
+                  {face.stillUrl ? <img src={face.stillUrl} alt="" /> : <span className="monogram">{face.id.replace(/^face:/, "")}</span>}
+                  <span className="meta">
+                    <strong>{face.id}</strong>
+                    <span className={`pill ${face.role}`}>{face.role === "open" ? "unnamed" : face.role}</span>
+                    <span>{presence ? `${clock(presence.t0)} · ${clock(presence.durationMs)}` : "off this cut"}</span>
+                  </span>
+                </button>
+                <span className="face-actions">
+                  <button type="button" aria-pressed={face.role === "blur"} onClick={() => saveFaceRole(face.id, "blur")}>Blur</button>
+                  <button type="button" aria-pressed={face.role === "keep"} onClick={() => saveFaceRole(face.id, "keep")}>Keep</button>
+                </span>
+              </div>
+            );
+          })}
         </section>
         <section className="stage-center">
           <div className="player" ref={playerRef} style={frameStyle(model.size)}>

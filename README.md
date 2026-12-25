@@ -136,7 +136,7 @@ effects:
     tracks: [face:f1]
 ```
 
-Asset paths have to stay inside the project. An audio asset can be an MP3, WAV, M4A, AAC, or OGG file. The preview trims that clip and sets its gain and speed the same way as a video clip, and render mixes it under the picture. `face:f1` is a track id from that asset's face index, which comes from detection and tracking rather than a database of people. `blur_faces` masks the tracks you list, `keep_faces` leaves those tracks sharp, and you can switch a face between those two from the preview. `reframe.follow` pans the frame to one of them. Faces you never name are left as they are.
+Asset paths have to stay inside the project. An audio asset can be an MP3, WAV, M4A, AAC, or OGG file. The preview trims that clip and sets its gain and speed the same way as a video clip, and render mixes it under the picture. `face:f1` is a track id from that asset's face index, which comes from detection and tracking rather than a database of people. `blur_faces` masks the tracks you list, `keep_faces` leaves those tracks sharp, and you can switch a face between those two from the preview. The left rail lists every indexed face with its still, first appearance, and Blur or Keep, plus bulk actions for unnamed faces. `reframe.follow` pans the frame to one of them. Faces you never name are left as they are.
 
 ## Commands
 

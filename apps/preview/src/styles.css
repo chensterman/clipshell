@@ -120,6 +120,29 @@ h2 {
 .row span, .hint { color: #a79d92; font-size: 13px; }
 .row.on, .face.on { border-color: #e7b089; background: #2a221c; }
 
+.face { flex-direction: column; align-items: stretch; gap: 8px; }
+.face-jump {
+  display: flex;
+  width: 100%;
+  text-align: left;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+.face-bulk { display: flex; flex-wrap: wrap; gap: 6px; }
+.face-actions { display: flex; gap: 6px; }
+.face-actions button {
+  border: 0;
+  border-radius: 999px;
+  background: #2a2622;
+  color: #f4efe6;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.face-actions button[aria-pressed="true"] { background: #f4efe6; color: #1a1613; }
 .face img, .monogram {
   width: 54px;
   height: 72px;

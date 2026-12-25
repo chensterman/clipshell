@@ -103,6 +103,18 @@ export function timelineFromSource(clip: PreviewClip, currentTimeSec: number): n
 }
 
 /** Source-time samples mapped onto the timeline, split where the face leaves for more than half a second. */
+export function facePresence(face: PreviewFace, clips: PreviewClip[], durationMs: number): { t0: number; t1: number; durationMs: number } | null {
+  const spans = faceSpans(face, clips, durationMs);
+  const first = spans[0];
+  const last = spans[spans.length - 1];
+  if (!first || !last) return null;
+  return {
+    t0: first.t0,
+    t1: last.t1,
+    durationMs: spans.reduce((sum, span) => sum + Math.max(0, span.t1 - span.t0), 0),
+  };
+}
+
 export function faceSpans(face: PreviewFace, clips: PreviewClip[], durationMs: number): { t0: number; t1: number }[] {
   const points: number[] = [];
   for (const sample of face.samples) {

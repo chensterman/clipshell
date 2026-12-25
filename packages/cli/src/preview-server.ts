@@ -156,6 +156,37 @@ async function handle(
     sendJson(res, 200, { ok: true });
     return;
   }
+  if (req.method === "PUT" && url.pathname === "/api/face-roles") {
+    const body = await readBody(req);
+    let json: { faces?: unknown; role?: unknown };
+    try {
+      json = JSON.parse(body) as { faces?: unknown; role?: unknown };
+    } catch {
+      sendJson(res, 400, { ok: false, message: "Face roles were not valid JSON." });
+      return;
+    }
+    if ((json.role !== "blur" && json.role !== "keep") || !Array.isArray(json.faces) || json.faces.some((face) => typeof face !== "string")) {
+      sendJson(res, 400, { ok: false, message: "Face roles need a list of face ids and a role of blur or keep." });
+      return;
+    }
+    const project = await loadProject(io.file);
+    if (!project) {
+      sendJson(res, 400, { ok: false, message: "Could not read the reel." });
+      return;
+    }
+    let next = project;
+    for (const face of json.faces as string[]) {
+      const updated = setFaceRole(next, face, json.role);
+      if (!updated) {
+        sendJson(res, 400, { ok: false, message: "That face id is not valid." });
+        return;
+      }
+      next = updated;
+    }
+    await writeFile(io.file, writeProject(next));
+    sendJson(res, 200, { ok: true });
+    return;
+  }
   if (req.method === "PUT" && url.pathname === "/api/blur-strength") {
     const body = await readBody(req);
     let json: { strength?: unknown };
