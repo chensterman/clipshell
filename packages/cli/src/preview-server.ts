@@ -9,7 +9,7 @@ import { buildPreviewModel, type PreviewModel } from "./preview-model.ts";
 import { faceIndexRel, readFaceFile } from "./faces-media.ts";
 import { resolveInside, withCaptions, wordIndexSchema, type AssetFacts, type FaceIndex, type WordIndex } from "@clipshell/compile";
 import { applyBlurStrength, applyCaptionStyle, applyClipPatch, captionStyleSchema, isVideoTrack, parseProject, setFaceRole, writeProject, type Project } from "@clipshell/schema";
-import { wordIndexRel } from "./index-media.ts";
+import { indexProject, wordIndexRel } from "./index-media.ts";
 import { z } from "zod";
 
 const sessionSchema = z.object({
@@ -40,8 +40,9 @@ type Io = {
 
 export async function startPreview(io: Io): Promise<number> {
   const clients = new Set<http.ServerResponse>();
+  const job = { kind: "" as "" | "index", state: "idle" as "idle" | "running" | "error", message: "" };
   const server = http.createServer((req, res) => {
-    void handle(io, clients, req, res).catch((error: unknown) => {
+    void handle(io, clients, job, req, res).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       if (!res.headersSent) sendJson(res, 500, { ok: false, message });
       else res.end();
@@ -71,7 +72,7 @@ export async function startPreview(io: Io): Promise<number> {
   });
 
   const stopWatch = watchProject(io.file, io.projectDir, () => {
-    for (const client of clients) client.write("event: project\ndata: refresh\n\n");
+    broadcast(clients, "project");
   });
 
   const ui = `http://127.0.0.1:${uiPort}`;
@@ -93,13 +94,52 @@ export async function startPreview(io: Io): Promise<number> {
   return 0;
 }
 
+type PreviewJob = { kind: "" | "index"; state: "idle" | "running" | "error"; message: string };
+
 async function handle(
   io: Io,
   clients: Set<http.ServerResponse>,
+  job: PreviewJob,
   req: http.IncomingMessage,
   res: http.ServerResponse,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (req.method === "GET" && url.pathname === "/api/job") {
+    sendJson(res, 200, job);
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/index") {
+    if (job.state === "running") {
+      sendJson(res, 409, { ok: false, message: "Indexing is already running." });
+      return;
+    }
+    const project = await loadProject(io.file);
+    if (!project) {
+      sendJson(res, 400, { ok: false, message: "Could not read the reel." });
+      return;
+    }
+    job.kind = "index";
+    job.state = "running";
+    job.message = "Indexing words and faces…";
+    broadcast(clients, "job");
+    try {
+      const indexed = await indexProject(project, io.projectDir, {});
+      if (indexed.issues.length > 0) {
+        job.state = "error";
+        job.message = indexed.issues[0]?.message ?? "Indexing failed.";
+      } else {
+        job.state = "idle";
+        job.message = "";
+      }
+    } catch (error) {
+      job.state = "error";
+      job.message = error instanceof Error ? error.message : String(error);
+    }
+    broadcast(clients, "job");
+    broadcast(clients, "project");
+    sendJson(res, job.state === "error" ? 500 : 200, { ok: job.state !== "error", message: job.message });
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/api/project") {
     const model = await loadModel(io);
     sendJson(res, model ? 200 : 500, model ?? { ok: false, message: "Could not read the reel." });
@@ -323,7 +363,7 @@ async function loadModel(io: Io): Promise<PreviewModel | null> {
       facts[id] = { exists: true, hasVideo: false };
     }
   }
-  return buildPreviewModel({
+  const model = buildPreviewModel({
     file: path.basename(io.file),
     project,
     projectDir: io.projectDir,
@@ -331,6 +371,40 @@ async function loadModel(io: Io): Promise<PreviewModel | null> {
     sources,
     facts,
   });
+  const indexes = [];
+  for (const [id, asset] of Object.entries(project.assets)) {
+    const fact = facts[id];
+    if (fact?.hasVideo === false && fact.hasAudio) {
+      indexes.push({ assetId: id, words: true, faces: true });
+      continue;
+    }
+    const wordsPath = resolveInside(io.projectDir, wordIndexRel(id));
+    const facesPath = resolveInside(io.projectDir, faceIndexRel(id));
+    const words = wordsPath ? await exists(wordsPath) : false;
+    const faceIndex = facesPath ? await exists(facesPath) : false;
+    indexes.push({ assetId: id, words, faces: faceIndex });
+    if (fact?.exists && !words) {
+      model.issues.push({ code: "word_index_missing", assetId: id, message: `${id} has no word index. Run clip index.` });
+    }
+    if (fact?.exists && fact.hasVideo !== false && !faceIndex) {
+      model.issues.push({ code: "face_index_missing", assetId: id, message: `${id} has no face index. Run clip index.` });
+    }
+  }
+  model.indexes = indexes;
+  return model;
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await stat(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function broadcast(clients: Set<http.ServerResponse>, event: string): void {
+  for (const client of clients) client.write(`event: ${event}\ndata: refresh\n\n`);
 }
 
 /** Place caption words on the timeline again after a clip's speed or source range changes. */

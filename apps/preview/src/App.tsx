@@ -11,6 +11,7 @@ export function App() {
   const [showBoxes, setShowBoxes] = useState(true);
   const [showBlur, setShowBlur] = useState(true);
   const [showSafe, setShowSafe] = useState(false);
+  const [job, setJob] = useState<{ kind: string; state: string; message: string }>({ kind: "", state: "idle", message: "" });
   const videoRef = useRef<HTMLVideoElement>(null);
   const bedRef = useRef<HTMLAudioElement>(null);
   const graph = useRef<{ ctx: AudioContext; videoGain: GainNode; bedGain: GainNode } | null>(null);
@@ -91,6 +92,14 @@ export function App() {
     const events = new EventSource("/api/events");
     events.addEventListener("project", () => {
       void load(false);
+    });
+    events.addEventListener("job", () => {
+      void fetch("/api/job").then((item) => item.json()).then((body: { kind: string; state: string; message: string }) => {
+        if (!cancelled) setJob(body);
+      });
+    });
+    void fetch("/api/job").then((item) => item.json()).then((body: { kind: string; state: string; message: string }) => {
+      if (!cancelled) setJob(body);
     });
     return () => {
       cancelled = true;
@@ -322,6 +331,16 @@ export function App() {
     }).catch(() => {});
   }
 
+  async function runIndex() {
+    setJob({ kind: "index", state: "running", message: "Indexing words and faces…" });
+    const response = await fetch("/api/index", { method: "POST" });
+    const body = (await response.json()) as { ok?: boolean; message?: string };
+    if (!response.ok) setJob({ kind: "index", state: "error", message: body.message ?? "Indexing failed." });
+    else setJob({ kind: "", state: "idle", message: "" });
+    const project = await fetch("/api/project").then((item) => item.json()) as PreviewModel;
+    if (project.clips) setModel(project);
+  }
+
   function saveBlurStrength(strength: number) {
     setModel((current) => (current ? { ...current, blurStrength: strength } : current));
     void fetch("/api/blur-strength", {
@@ -378,8 +397,17 @@ export function App() {
         <p className="mark">Clipshell</p>
         <h1>{model.file}</h1>
       </header>
+      {job.state === "running" ? <p className="banner">{job.message || "Working…"}</p> : null}
+      {job.state === "error" ? <p className="banner">{job.message}</p> : null}
       {model.issues.length > 0 ? (
-        <p className="banner">{model.issues[0]?.message}</p>
+        <div className="banner issues">
+          {model.issues.map((issue) => (
+            <p key={`${issue.code}-${issue.message}`}>{issue.message}{nextStep(issue.code)}</p>
+          ))}
+          {model.issues.some((issue) => issue.code === "word_index_missing" || issue.code === "face_index_missing") ? (
+            <button type="button" className="chip" disabled={job.state === "running"} onClick={() => void runIndex()}>Index now</button>
+          ) : null}
+        </div>
       ) : null}
       <div className="stage">
         <section className="rail" aria-label="Clips">
@@ -518,6 +546,13 @@ export function App() {
 
 function lineAt(lines: PreviewLine[], ms: number): PreviewLine | undefined {
   return lines.find((line) => ms >= line.t0 && ms < line.t1);
+}
+
+function nextStep(code: string): string {
+  if (code === "word_index_missing" || code === "face_index_missing") return " Use Index now, or run clip index.";
+  if (code === "face_unhandled") return " Choose Blur or Keep on that face.";
+  if (code === "asset_missing") return " Put the media file in the project.";
+  return "";
 }
 
 function Scrub(props: { durationMs: number; playheadMs: number; onSeek: (ms: number) => void }) {

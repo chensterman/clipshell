@@ -54,6 +54,7 @@ export type PreviewModel = {
   fps: number;
   size: [number, number];
   issues: { code: string; message: string }[];
+  indexes: { assetId: string; words: boolean; faces: boolean }[];
   clips: PreviewClip[];
   audio: PreviewClip[];
   lines: PreviewLine[];

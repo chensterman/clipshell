@@ -71,6 +71,7 @@ test("preview model places clips, captions, and face roles on one timeline", () 
   assert.equal(model.faces.find((face) => face.id === "face:f1")?.following, true);
   assert.equal(model.faces.find((face) => face.id === "face:f2")?.role, "blur");
   assert.equal(model.blurStrength, 56);
+  assert.deepEqual(model.indexes, []);
   assert.equal(model.caption?.font, "Arial");
   assert.equal(model.caption?.align, "bottom");
   assert.ok(model.clips[0]?.crop && model.clips[0].crop.w < 1920);
