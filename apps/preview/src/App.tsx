@@ -26,6 +26,7 @@ export function App() {
   const commitRef = useRef<(next: Session, immediate: boolean) => void>(() => {});
   const toggleRef = useRef<() => Promise<void>>(async () => {});
   const movePlayheadRef = useRef<(playheadMs: number, selection: Session["selection"], immediate: boolean) => void>(() => {});
+  const splitRef = useRef<() => void>(() => {});
   sessionRef.current = session;
   playingRef.current = playing;
 
@@ -48,6 +49,11 @@ export function App() {
       if (event.code === "Space") {
         event.preventDefault();
         void toggleRef.current();
+        return;
+      }
+      if (event.key === "s" || event.key === "S") {
+        event.preventDefault();
+        splitRef.current();
         return;
       }
       const frameMs = Math.max(1, Math.round(1000 / Math.max(currentModel.fps, 1)));
@@ -292,6 +298,24 @@ export function App() {
     if (bed.paused) void bed.play().catch(() => {});
   }
 
+  function splitAtPlayhead() {
+    const currentModel = model;
+    if (!currentModel) return;
+    const current = clipAt(currentModel.clips, sessionRef.current.playheadMs);
+    if (!current) return;
+    void fetch("/api/split", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: current.id, playheadMs: sessionRef.current.playheadMs }),
+    }).then((response) => {
+      if (!response.ok) return;
+      return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
+    }).then((body) => {
+      if (body?.clips) setModel(body);
+    }).catch(() => {});
+  }
+  splitRef.current = splitAtPlayhead;
+
   function saveClip(patch: { id: string; srcInMs?: number; srcOutMs?: number; gapBeforeMs?: number; gain?: number; speed?: number }) {
     setModel((current) => {
       if (!current) return current;
@@ -417,6 +441,7 @@ export function App() {
             <option value="final">Full size</option>
           </select>
         </label>
+        <button type="button" className="chip" onClick={() => splitAtPlayhead()}>Split</button>
         <button type="button" className="chip" disabled={job.state === "running"} onClick={() => void runRender()}>Render</button>
         {job.output ? <a className="chip" href={`/${job.output}`}>Open {job.output}</a> : null}
       </header>
