@@ -285,6 +285,31 @@ function trimmed(clip: Clip, patch: ClipPatch): Pick<Clip, "srcInMs" | "srcOutMs
   return { srcInMs: srcIn, srcOutMs: srcOut, gain, speed };
 }
 
+/** Rewrite one caption word. Returns undefined when the line or time does not match. */
+export function applyCaptionWord(project: Project, lineId: string, t0: number, word: string): Project | undefined {
+  const text = word.trim();
+  if (!text) return undefined;
+  let found = false;
+  const tracks = project.tracks.map((track) => {
+    if (!isCaptionTrack(track)) return track;
+    return {
+      ...track,
+      lines: track.lines.map((line) => {
+        if (line.id !== lineId) return line;
+        return {
+          ...line,
+          words: line.words.map((item) => {
+            if (item.t0 !== t0) return item;
+            found = true;
+            return { ...item, w: text };
+          }),
+        };
+      }),
+    };
+  });
+  return found ? { ...project, tracks } : undefined;
+}
+
 /** Replace the caption look. Returns undefined when the reel has no caption track. */
 export function applyCaptionStyle(project: Project, style: CaptionStyle): Project | undefined {
   if (!project.tracks.some(isCaptionTrack)) return undefined;

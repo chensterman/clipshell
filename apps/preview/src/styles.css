@@ -449,6 +449,27 @@ h2 {
   max-height: calc(100vh - 140px);
 }
 
+.caption-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.caption-edit label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #cbbbaa;
+  font-size: 12px;
+}
+.caption-edit input {
+  font: inherit;
+  color: #f4efe6;
+  background: #1c1916;
+  border: 1px solid #34302b;
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
 .overlay-tools {
   display: flex;
   align-items: center;

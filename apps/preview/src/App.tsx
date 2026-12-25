@@ -392,6 +392,31 @@ export function App() {
     }).catch(() => {});
   }
 
+  function saveCaptionWord(lineId: string, t0: number, word: string) {
+    const text = word.trim();
+    if (!text) return;
+    setModel((current) => current ? {
+      ...current,
+      lines: current.lines.map((line) => line.id === lineId
+        ? { ...line, words: line.words.map((item) => item.t0 === t0 ? { ...item, w: text } : item) }
+        : line),
+    } : current);
+    const current = sessionRef.current;
+    if (current.selection?.kind === "word" && current.selection.t0 === t0) {
+      commit({ ...current, selection: { ...current.selection, lineId, word: text } }, true);
+    }
+    void fetch("/api/caption-word", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lineId, t0, w: text }),
+    }).then((response) => {
+      if (!response.ok) return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
+      return null;
+    }).then((body) => {
+      if (body?.clips) setModel(body);
+    }).catch(() => {});
+  }
+
   function saveCaption(style: CaptionStyle) {
     setModel((current) => (current ? { ...current, caption: style } : current));
     void fetch("/api/caption-style", {
@@ -426,6 +451,9 @@ export function App() {
   const selection = session.selection ?? null;
   const faces = model.faces;
   const hasCaptions = model.lines.some((item) => item.words.length > 0);
+  const captionEdit = selection?.kind === "word" && selection.t0 != null
+    ? model.lines.flatMap((item) => item.words.map((word) => ({ lineId: item.id, word }))).find((item) => item.word.t0 === selection.t0 && item.word.w === selection.word)
+    : undefined;
 
   return (
     <main className="shell">
@@ -556,6 +584,14 @@ export function App() {
           </div>
         </section>
       </div>
+      {captionEdit && selection?.t0 != null ? (
+        <CaptionWordEdit
+          lineId={captionEdit.lineId}
+          t0={selection.t0}
+          word={captionEdit.word.w}
+          onSave={(word) => saveCaptionWord(captionEdit.lineId, selection.t0!, word)}
+        />
+      ) : null}
       <div className="overlay-tools">
         <button type="button" className={showBoxes ? "chip on" : "chip"} aria-pressed={showBoxes} onClick={() => setShowBoxes((value) => !value)}>Boxes</button>
         <button type="button" className={showBlur ? "chip on" : "chip"} aria-pressed={showBlur} onClick={() => setShowBlur((value) => !value)}>Blur</button>
@@ -589,6 +625,28 @@ export function App() {
         onFace={(face, t0, t1) => movePlayhead(t0, { kind: "face", face: face.id, assetId: face.assetId, t0, t1 }, true)}
       />
     </main>
+  );
+}
+
+function CaptionWordEdit(props: { lineId: string; t0: number; word: string; onSave: (word: string) => void }) {
+  const [draft, setDraft] = useState(props.word);
+  useEffect(() => {
+    setDraft(props.word);
+  }, [props.lineId, props.t0, props.word]);
+  return (
+    <form
+      className="caption-edit"
+      onSubmit={(event) => {
+        event.preventDefault();
+        props.onSave(draft);
+      }}
+    >
+      <label>
+        Caption word
+        <input value={draft} onChange={(event) => setDraft(event.target.value)} aria-label="Caption word" />
+      </label>
+      <button type="submit" className="chip">Save word</button>
+    </form>
   );
 }
 
