@@ -7,6 +7,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { contentType, createReelHistory, undoReel, writeReel } from "./preview-server.ts";
+import { selectionReadout } from "../../../apps/preview/src/types.ts";
 
 const yaml = `
 assets:
@@ -95,6 +96,12 @@ test("undo restores the reel after a preview write, and a slider drag is one ste
   assert.equal(await undoReel(file, history), true);
   assert.equal(await readFile(file, "utf8"), "first\n");
   assert.equal(await undoReel(file, history), false);
+});
+
+test("selection readout names the playhead, clip, and selected word", () => {
+  const readout = selectionReadout(12400, "c1", { kind: "word", lineId: "l1", word: "hello", t0: 12400, t1: 12800 });
+  assert.equal(readout.label, "Playhead 0:12.4 · clip c1 · word “hello”");
+  assert.equal(readout.handoff, "playheadMs 12400\nclip c1\nword hello t0 12400 t1 12800 line l1");
 });
 
 test("preview serves audio files with an audio content type", () => {

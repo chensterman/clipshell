@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Frame, frameStyle } from "./Frame.tsx";
 import { Timeline } from "./Timeline.tsx";
-import { clipAt, clock, facePresence, sourceSeconds, timelineFromSource, type CaptionStyle, type PreviewClip, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
+import { clipAt, clock, facePresence, selectionReadout, sourceSeconds, timelineFromSource, type CaptionStyle, type PreviewClip, type PreviewLine, type PreviewModel, type Session } from "./types.ts";
 
 export function App() {
   const [model, setModel] = useState<PreviewModel | null>(null);
@@ -13,6 +13,7 @@ export function App() {
   const [showSafe, setShowSafe] = useState(false);
   const [job, setJob] = useState<{ kind: string; state: string; message: string; output?: string }>({ kind: "", state: "idle", message: "" });
   const [renderProfile, setRenderProfile] = useState<"preview" | "final">("preview");
+  const [copied, setCopied] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const bedRef = useRef<HTMLAudioElement>(null);
   const graph = useRef<{ ctx: AudioContext; videoGain: GainNode; bedGain: GainNode } | null>(null);
@@ -96,6 +97,8 @@ export function App() {
       if (hydrate) {
         const saved = (await fetch("/api/session").then((item) => item.json())) as Session;
         if (!cancelled) setSession({ playheadMs: saved.playheadMs ?? 0, selection: saved.selection ?? null });
+      } else {
+        refreshWordSelection(body);
       }
     };
     void load(true).then(() => {
@@ -326,10 +329,26 @@ export function App() {
       if (!response.ok) return;
       return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
     }).then((body) => {
-      if (body?.clips) setModel(body);
+      if (body?.clips) {
+        setModel(body);
+        refreshWordSelection(body);
+      }
     }).catch(() => {});
   }
   undoRef.current = undoEdit;
+
+  function refreshWordSelection(next: PreviewModel) {
+    const current = sessionRef.current;
+    const selection = current.selection;
+    if (selection?.kind !== "word" || selection.t0 == null || selection.word?.includes(" ")) return;
+    const match = next.lines.flatMap((line) => line.words.map((word) => ({ lineId: line.id, word }))).find((item) => item.word.t0 === selection.t0);
+    if (!match) {
+      commit({ ...current, selection: null }, true);
+      return;
+    }
+    if (match.word.w === selection.word && match.lineId === selection.lineId) return;
+    commit({ ...current, selection: { ...selection, lineId: match.lineId, word: match.word.w, t1: match.word.t1 } }, true);
+  }
 
   function saveClip(patch: { id: string; srcInMs?: number; srcOutMs?: number; gapBeforeMs?: number; gain?: number; speed?: number }) {
     setModel((current) => {
@@ -469,6 +488,7 @@ export function App() {
   const captionEdit = selection?.kind === "word" && selection.t0 != null
     ? model.lines.flatMap((item) => item.words.map((word) => ({ lineId: item.id, word }))).find((item) => item.word.t0 === selection.t0 && item.word.w === selection.word)
     : undefined;
+  const readout = selectionReadout(playhead, clip?.id, selection);
 
   return (
     <main className="shell">
@@ -608,6 +628,21 @@ export function App() {
           onSave={(word) => saveCaptionWord(captionEdit.lineId, selection.t0!, word)}
         />
       ) : null}
+      <div className="selection-readout">
+        <p>{readout.label}</p>
+        <button
+          type="button"
+          className="chip"
+          onClick={() => {
+            void navigator.clipboard.writeText(readout.handoff).then(() => {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1200);
+            }).catch(() => {});
+          }}
+        >
+          {copied ? "Copied" : "Copy for agent"}
+        </button>
+      </div>
       <div className="overlay-tools">
         <button type="button" className={showBoxes ? "chip on" : "chip"} aria-pressed={showBoxes} onClick={() => setShowBoxes((value) => !value)}>Boxes</button>
         <button type="button" className={showBlur ? "chip on" : "chip"} aria-pressed={showBlur} onClick={() => setShowBlur((value) => !value)}>Blur</button>

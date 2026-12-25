@@ -2,7 +2,7 @@
 
 <img src="apps/preview/public/logo.svg" width="48" height="48" alt="Clipshell">
 
-Clipshell is a local editor for short video. The cut lives in `reel.yaml`, and a coding agent changes the video by editing that file. The browser plays the result: the frame, the captions, and the face boxes. When you click around in the preview, it only records the playhead and the current selection, so the agent can see what you were looking at and then change the timeline itself.
+Clipshell is a local editor for short video. The cut lives in `reel.yaml`, and a coding agent changes the video by editing that file. The browser plays the result: the frame, the captions, and the face boxes. When you click around in the preview, it records the playhead and the current selection in `.clip/session.json`, and the page shows that same selection so you can copy it for the agent.
 
 Speech and faces are indexed on this machine, and the media never has to leave disk for an edit.
 
@@ -181,4 +181,4 @@ Burned-in karaoke goes through ffmpeg's libass filter, which the usual Homebrew 
 
 `clip preview` prints a URL. The page shows the frame at the project aspect ratio, a transport row with the time, the frame size, play, and fullscreen, and a timeline you can zoom and pan. Fullscreen keeps play, pause, and a small scrub bar on the picture. Space plays and pauses. Left and right arrows step 100 ms, Shift steps a second, and comma and period step one frame. Command-Z undoes the last preview edit.
 
-Press S to split the clip under the playhead. Zooming the timeline only changes what you see. When the playhead walks off the visible strip, the timeline pans to keep it in view. Rearranging clips means editing `reel.yaml`.
+The line under the picture shows the playhead, the clip, and the selected word, face, or range. Copy for agent puts those times in milliseconds on the clipboard. Press S to split the clip under the playhead. Zooming the timeline only changes what you see. When the playhead walks off the visible strip, the timeline pans to keep it in view. Rearranging clips means editing `reel.yaml`.
