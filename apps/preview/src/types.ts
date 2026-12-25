@@ -88,6 +88,27 @@ export function clock(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}.${tenths}`;
 }
 
+/** One line the page can show, and a millisecond note the agent can read. */
+export function selectionReadout(playheadMs: number, clipId: string | undefined, selection: Selection | null): { label: string; handoff: string } {
+  const labelParts = [`Playhead ${clock(playheadMs)}`];
+  const handoffParts = [`playheadMs ${Math.round(playheadMs)}`];
+  if (clipId) {
+    labelParts.push(`clip ${clipId}`);
+    handoffParts.push(`clip ${clipId}`);
+  }
+  if (selection?.kind === "word") {
+    labelParts.push(`word “${selection.word ?? ""}”`);
+    handoffParts.push(`word ${selection.word ?? ""} t0 ${selection.t0 ?? playheadMs} t1 ${selection.t1 ?? playheadMs}${selection.lineId ? ` line ${selection.lineId}` : ""}`);
+  } else if (selection?.kind === "face") {
+    labelParts.push(selection.face ?? "face");
+    handoffParts.push(`face ${selection.face ?? ""} t0 ${selection.t0 ?? playheadMs} t1 ${selection.t1 ?? playheadMs}`);
+  } else if (selection?.kind === "range" && selection.t0 != null && selection.t1 != null) {
+    labelParts.push(`range ${clock(selection.t0)}–${clock(selection.t1)}`);
+    handoffParts.push(`range t0 ${selection.t0} t1 ${selection.t1}`);
+  }
+  return { label: labelParts.join(" · "), handoff: handoffParts.join("\n") };
+}
+
 export function clipAt(clips: PreviewClip[], ms: number): PreviewClip | undefined {
   return clips.find((clip) => ms >= clip.timelineInMs && ms < clip.timelineOutMs) ?? clips[clips.length - 1];
 }
