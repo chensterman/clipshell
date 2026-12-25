@@ -8,7 +8,7 @@ import { probeMedia } from "./media.ts";
 import { buildPreviewModel, type PreviewModel } from "./preview-model.ts";
 import { faceIndexRel, readFaceFile } from "./faces-media.ts";
 import { resolveInside, withCaptions, wordIndexSchema, type AssetFacts, type FaceIndex, type WordIndex } from "@clipshell/compile";
-import { applyBlurStrength, applyCaptionStyle, applyClipPatch, captionStyleSchema, isVideoTrack, parseProject, setFaceRole, writeProject, type Project } from "@clipshell/schema";
+import { applyBlurStrength, applyCaptionStyle, applyClipPatch, captionStyleSchema, isVideoTrack, parseProject, setFaceRole, splitClip, writeProject, type Project } from "@clipshell/schema";
 import { indexProject, wordIndexRel } from "./index-media.ts";
 import { z } from "zod";
 
@@ -336,6 +336,29 @@ async function handle(
     const timing = typeof json.speed === "number" || typeof json.srcInMs === "number" || typeof json.srcOutMs === "number" || typeof json.gapBeforeMs === "number";
     const retimed = timing ? await captionsForSpeed(next, io.projectDir) : next;
     await writeFile(io.file, writeProject(retimed));
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (req.method === "PUT" && url.pathname === "/api/split") {
+    const body = await readBody(req);
+    let json: { id?: unknown; playheadMs?: unknown };
+    try {
+      json = JSON.parse(body) as { id?: unknown; playheadMs?: unknown };
+    } catch {
+      sendJson(res, 400, { ok: false, message: "Split was not valid JSON." });
+      return;
+    }
+    if (typeof json.id !== "string" || typeof json.playheadMs !== "number") {
+      sendJson(res, 400, { ok: false, message: "Split needs a clip id and a playhead time." });
+      return;
+    }
+    const project = await loadProject(io.file);
+    const next = project ? splitClip(project, json.id, Math.round(json.playheadMs)) : undefined;
+    if (!next) {
+      sendJson(res, 400, { ok: false, message: "That split is too close to a clip edge." });
+      return;
+    }
+    await writeFile(io.file, writeProject(next));
     sendJson(res, 200, { ok: true });
     return;
   }

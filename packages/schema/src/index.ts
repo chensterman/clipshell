@@ -204,6 +204,47 @@ export type ClipPatch = {
   sourceDurationMs?: number;
 };
 
+/** Split a clip at a timeline time. Returns undefined when the cut is too close to either edge. */
+export function splitClip(project: Project, clipId: string, playheadMs: number): Project | undefined {
+  let cursor = 0;
+  let changed = false;
+  const tracks = project.tracks.map((track) => {
+    if (track.kind !== "video") return track;
+    const clips: Clip[] = [];
+    for (const clip of track.clips) {
+      cursor += clip.gapBeforeMs;
+      const contentIn = cursor;
+      const content = clipContentMs(clip);
+      cursor += content;
+      if (clip.id !== clipId) {
+        clips.push(clip);
+        continue;
+      }
+      const local = playheadMs - contentIn;
+      if (local < MIN_CLIP_MS || content - local < MIN_CLIP_MS) return track;
+      const srcSplit = Math.round(clip.srcInMs + local * clip.speed);
+      if (srcSplit - clip.srcInMs < MIN_CLIP_MS || clip.srcOutMs - srcSplit < MIN_CLIP_MS) return track;
+      const rightId = nextClipId(project, clip.id);
+      clips.push({ ...clip, srcOutMs: srcSplit });
+      clips.push({ ...clip, id: rightId, srcInMs: srcSplit, gapBeforeMs: 0 });
+      changed = true;
+    }
+    return { ...track, clips };
+  });
+  return changed ? { ...project, tracks } : undefined;
+}
+
+function nextClipId(project: Project, base: string): string {
+  const used = new Set(project.tracks.flatMap((track) => (track.kind === "caption" ? track.lines.map((line) => line.id) : track.clips.map((clip) => clip.id))));
+  let index = 2;
+  let id = `${base}b`;
+  while (used.has(id)) {
+    id = `${base}b${index}`;
+    index += 1;
+  }
+  return id;
+}
+
 /** Trim a clip or set its gain and speed. Returns undefined when the id is missing or the range is empty. */
 export function applyClipPatch(project: Project, patch: ClipPatch): Project | undefined {
   let found = false;

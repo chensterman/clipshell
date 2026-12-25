@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyBlurStrength, applyCaptionStyle, applyClipPatch, clipContentMs, parseProject, setFaceRole, snapCaption, timelineDurationMs, writeProject } from "./index.ts";
+import { applyBlurStrength, applyCaptionStyle, applyClipPatch, clipContentMs, parseProject, setFaceRole, snapCaption, splitClip, timelineDurationMs, writeProject } from "./index.ts";
 
 const reel = `
 preset: reel
@@ -211,6 +211,25 @@ test("gain and speed default to 1, and speed shortens the timeline", () => {
   assert.equal(trimmedClip.clips[0]?.srcOutMs, 800);
   assert.equal(trimmedClip.clips[0]?.gapBeforeMs, 50);
   assert.equal(applyClipPatch(parsed.project, { id: "missing", gain: 2 }), undefined);
+});
+
+test("splitClip cuts a clip at the playhead and keeps the source range", () => {
+  const parsed = parseProject(reel);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const next = splitClip(parsed.project, "c1", 400);
+  assert.ok(next);
+  if (!next) return;
+  const story = next.tracks[0];
+  assert.equal(story?.kind, "video");
+  if (story?.kind !== "video") return;
+  assert.equal(story.clips.length, 3);
+  assert.equal(story.clips[0]?.srcOutMs, 400);
+  assert.equal(story.clips[1]?.id, "c1b");
+  assert.equal(story.clips[1]?.srcInMs, 400);
+  assert.equal(story.clips[1]?.srcOutMs, 1000);
+  assert.equal(timelineDurationMs(next), 2700);
+  assert.equal(splitClip(parsed.project, "c1", 20), undefined);
 });
 
 test("an audio track parses and does not extend the story", () => {
