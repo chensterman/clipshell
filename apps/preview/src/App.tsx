@@ -19,6 +19,8 @@ export function App() {
   const hydrated = useRef(false);
   const pendingSeek = useRef<{ target: number; until: number } | null>(null);
   const commitRef = useRef<(next: Session, immediate: boolean) => void>(() => {});
+  const toggleRef = useRef<() => Promise<void>>(async () => {});
+  const movePlayheadRef = useRef<(playheadMs: number, selection: Session["selection"], immediate: boolean) => void>(() => {});
   sessionRef.current = session;
   playingRef.current = playing;
 
@@ -27,6 +29,41 @@ export function App() {
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return;
+      }
+      const currentModel = model;
+      if (!currentModel) return;
+      if (event.code === "Space") {
+        event.preventDefault();
+        void toggleRef.current();
+        return;
+      }
+      const frameMs = Math.max(1, Math.round(1000 / Math.max(currentModel.fps, 1)));
+      const step = event.key === "," || event.key === "."
+        ? frameMs
+        : event.shiftKey ? 1000 : 100;
+      if (event.key === "ArrowRight" || event.key === ".") {
+        event.preventDefault();
+        const next = Math.min(currentModel.durationMs, sessionRef.current.playheadMs + step);
+        movePlayheadRef.current(next, sessionRef.current.selection ?? null, true);
+        return;
+      }
+      if (event.key === "ArrowLeft" || event.key === ",") {
+        event.preventDefault();
+        const next = Math.max(0, sessionRef.current.playheadMs - step);
+        movePlayheadRef.current(next, sessionRef.current.selection ?? null, true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [model]);
 
   useEffect(() => {
     let cancelled = false;
@@ -155,6 +192,7 @@ export function App() {
     else saveTimer.current = window.setTimeout(send, 150);
   }
   commitRef.current = commit;
+  movePlayheadRef.current = movePlayhead;
 
   function movePlayhead(playheadMs: number, selection: Session["selection"], immediate: boolean) {
     commit({ playheadMs, selection }, immediate);
@@ -205,6 +243,7 @@ export function App() {
     }
     setPlaying(true);
   }
+  toggleRef.current = toggle;
 
   function ensureGraph(): { ctx: AudioContext; videoGain: GainNode; bedGain: GainNode } | null {
     if (graph.current) return graph.current;
@@ -426,11 +465,6 @@ function Scrub(props: { durationMs: number; playheadMs: number; onSeek: (ms: num
       }}
       onPointerMove={(event) => {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) seek(event);
-      }}
-      onKeyDown={(event) => {
-        const step = event.shiftKey ? 1000 : 100;
-        if (event.key === "ArrowRight") props.onSeek(Math.min(props.durationMs, props.playheadMs + step));
-        if (event.key === "ArrowLeft") props.onSeek(Math.max(0, props.playheadMs - step));
       }}
     >
       <div className="scrub-bar" />

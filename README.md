@@ -179,6 +179,6 @@ Burned-in karaoke goes through ffmpeg's libass filter, which the usual Homebrew 
 
 ## Preview
 
-`clip preview` prints a URL. The page shows the frame at the project aspect ratio, a transport row with the time, the frame size, play, and fullscreen, and a timeline you can zoom and pan. Fullscreen keeps play, pause, and a small scrub bar on the picture.
+`clip preview` prints a URL. The page shows the frame at the project aspect ratio, a transport row with the time, the frame size, play, and fullscreen, and a timeline you can zoom and pan. Fullscreen keeps play, pause, and a small scrub bar on the picture. Space plays and pauses. Left and right arrows step 100 ms, Shift steps a second, and comma and period step one frame.
 
 Zooming the timeline only changes what you see. Rearranging clips means editing `reel.yaml`.
