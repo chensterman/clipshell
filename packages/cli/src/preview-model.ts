@@ -57,6 +57,7 @@ export type PreviewModel = {
   fps: number;
   size: [number, number];
   issues: Issue[];
+  indexes: { assetId: string; words: boolean; faces: boolean }[];
   clips: PreviewClip[];
   audio: PreviewClip[];
   lines: { id: string; t0: number; t1: number; words: { t0: number; t1: number; w: string }[] }[];
@@ -109,6 +110,7 @@ export function buildPreviewModel(input: {
     fps: input.project.fps,
     size: input.project.size,
     issues: checkProject(input.project, { projectDir: input.projectDir, facts: input.facts, faces: input.faces }),
+    indexes: [],
     clips,
     audio,
     lines,

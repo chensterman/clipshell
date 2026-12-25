@@ -82,6 +82,8 @@ h2 {
   padding: 8px 12px;
   font-size: 13px;
 }
+.banner.issues { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.banner.issues p { margin: 0; }
 
 .stage {
   flex: 1;
