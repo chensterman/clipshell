@@ -27,6 +27,7 @@ export function App() {
   const toggleRef = useRef<() => Promise<void>>(async () => {});
   const movePlayheadRef = useRef<(playheadMs: number, selection: Session["selection"], immediate: boolean) => void>(() => {});
   const splitRef = useRef<() => void>(() => {});
+  const undoRef = useRef<() => void>(() => {});
   sessionRef.current = session;
   playingRef.current = playing;
 
@@ -38,12 +39,16 @@ export function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target;
-      if (target instanceof HTMLElement) {
-        const tag = target.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return;
+      const typing = target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+      if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === "z" || event.key === "Z")) {
+        if (typing) return;
+        event.preventDefault();
+        undoRef.current();
+        return;
       }
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (typing) return;
       const currentModel = model;
       if (!currentModel) return;
       if (event.code === "Space") {
@@ -316,6 +321,16 @@ export function App() {
   }
   splitRef.current = splitAtPlayhead;
 
+  function undoEdit() {
+    void fetch("/api/undo", { method: "POST" }).then((response) => {
+      if (!response.ok) return;
+      return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
+    }).then((body) => {
+      if (body?.clips) setModel(body);
+    }).catch(() => {});
+  }
+  undoRef.current = undoEdit;
+
   function saveClip(patch: { id: string; srcInMs?: number; srcOutMs?: number; gapBeforeMs?: number; gain?: number; speed?: number }) {
     setModel((current) => {
       if (!current) return current;
@@ -469,6 +484,7 @@ export function App() {
             <option value="final">Full size</option>
           </select>
         </label>
+        <button type="button" className="chip" onClick={() => undoEdit()}>Undo</button>
         <button type="button" className="chip" onClick={() => splitAtPlayhead()}>Split</button>
         <button type="button" className="chip" disabled={job.state === "running"} onClick={() => void runRender()}>Render</button>
         {job.output ? <a className="chip" href={`/${job.output}`}>Open {job.output}</a> : null}

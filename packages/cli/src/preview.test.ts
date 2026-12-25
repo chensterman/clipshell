@@ -3,7 +3,10 @@ import test from "node:test";
 import type { FaceIndex } from "@clipshell/compile";
 import { parseProject } from "@clipshell/schema";
 import { buildPreviewModel } from "./preview-model.ts";
-import { contentType } from "./preview-server.ts";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { contentType, createReelHistory, undoReel, writeReel } from "./preview-server.ts";
 
 const yaml = `
 assets:
@@ -79,6 +82,19 @@ test("preview model places clips, captions, and face roles on one timeline", () 
     model.issues.map((issue) => issue.code),
     [],
   );
+});
+
+test("undo restores the reel after a preview write, and a slider drag is one step", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "clipshell-undo-"));
+  const file = path.join(dir, "reel.yaml");
+  await writeFile(file, "first\n");
+  const history = createReelHistory();
+  await writeReel(file, "second\n", history, "blur-strength", 1000);
+  await writeReel(file, "third\n", history, "blur-strength", 1200);
+  assert.equal(await readFile(file, "utf8"), "third\n");
+  assert.equal(await undoReel(file, history), true);
+  assert.equal(await readFile(file, "utf8"), "first\n");
+  assert.equal(await undoReel(file, history), false);
 });
 
 test("preview serves audio files with an audio content type", () => {
