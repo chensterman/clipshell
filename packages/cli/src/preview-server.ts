@@ -31,6 +31,12 @@ const sessionSchema = z.object({
 
 export type PreviewSession = z.infer<typeof sessionSchema>;
 
+export type ReelHistory = {
+  stack: string[];
+  lastKind: string;
+  lastAt: number;
+};
+
 type Io = {
   file: string;
   projectDir: string;
@@ -38,11 +44,39 @@ type Io = {
   stderr: (chunk: string) => void;
 };
 
+export function createReelHistory(): ReelHistory {
+  return { stack: [], lastKind: "", lastAt: 0 };
+}
+
+/** Write the reel, keeping the previous text so the preview can undo. Slider drags of the same kind share one step. */
+export async function writeReel(file: string, yaml: string, history: ReelHistory, kind: string, now = Date.now()): Promise<void> {
+  const current = await readFile(file, "utf8");
+  if (current === yaml) return;
+  if (history.lastKind !== kind || now - history.lastAt > 400) {
+    history.stack.push(current);
+    if (history.stack.length > 50) history.stack.shift();
+  }
+  history.lastKind = kind;
+  history.lastAt = now;
+  await writeFile(file, yaml);
+}
+
+/** Restore the previous reel text. Returns false when there is nothing to undo. */
+export async function undoReel(file: string, history: ReelHistory): Promise<boolean> {
+  const previous = history.stack.pop();
+  if (previous == null) return false;
+  history.lastKind = "";
+  history.lastAt = 0;
+  await writeFile(file, previous);
+  return true;
+}
+
 export async function startPreview(io: Io): Promise<number> {
   const clients = new Set<http.ServerResponse>();
   const job = { kind: "" as "" | "index" | "render", state: "idle" as "idle" | "running" | "error", message: "", output: "" };
+  const history = createReelHistory();
   const server = http.createServer((req, res) => {
-    void handle(io, clients, job, req, res).catch((error: unknown) => {
+    void handle(io, clients, job, history, req, res).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       if (!res.headersSent) sendJson(res, 500, { ok: false, message });
       else res.end();
@@ -100,10 +134,20 @@ async function handle(
   io: Io,
   clients: Set<http.ServerResponse>,
   job: PreviewJob,
+  history: ReelHistory,
   req: http.IncomingMessage,
   res: http.ServerResponse,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (req.method === "POST" && url.pathname === "/api/undo") {
+    const undone = await undoReel(io.file, history);
+    if (!undone) {
+      sendJson(res, 400, { ok: false, message: "There is nothing to undo." });
+      return;
+    }
+    sendJson(res, 200, { ok: true });
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/api/job") {
     sendJson(res, 200, job);
     return;
@@ -211,7 +255,7 @@ async function handle(
       sendJson(res, 400, { ok: false, message: "That caption word is not on this reel." });
       return;
     }
-    await writeFile(io.file, writeProject(next));
+    await writeReel(io.file, writeProject(next), history, "caption-word");
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -235,7 +279,7 @@ async function handle(
       sendJson(res, 400, { ok: false, message: "This reel has no caption track." });
       return;
     }
-    await writeFile(io.file, writeProject(next));
+    await writeReel(io.file, writeProject(next), history, "caption-style");
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -258,7 +302,7 @@ async function handle(
       sendJson(res, 400, { ok: false, message: "That face id is not valid." });
       return;
     }
-    await writeFile(io.file, writeProject(next));
+    await writeReel(io.file, writeProject(next), history, "face-role");
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -289,7 +333,7 @@ async function handle(
       }
       next = updated;
     }
-    await writeFile(io.file, writeProject(next));
+    await writeReel(io.file, writeProject(next), history, "face-roles");
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -311,7 +355,7 @@ async function handle(
       sendJson(res, 400, { ok: false, message: "Could not read the reel." });
       return;
     }
-    await writeFile(io.file, writeProject(applyBlurStrength(project, json.strength)));
+    await writeReel(io.file, writeProject(applyBlurStrength(project, json.strength)), history, "blur-strength");
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -358,7 +402,7 @@ async function handle(
     }
     const timing = typeof json.speed === "number" || typeof json.srcInMs === "number" || typeof json.srcOutMs === "number" || typeof json.gapBeforeMs === "number";
     const retimed = timing ? await captionsForSpeed(next, io.projectDir) : next;
-    await writeFile(io.file, writeProject(retimed));
+    await writeReel(io.file, writeProject(retimed), history, "clip");
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -381,7 +425,7 @@ async function handle(
       sendJson(res, 400, { ok: false, message: "That split is too close to a clip edge." });
       return;
     }
-    await writeFile(io.file, writeProject(next));
+    await writeReel(io.file, writeProject(next), history, "split");
     sendJson(res, 200, { ok: true });
     return;
   }
