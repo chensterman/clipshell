@@ -43,6 +43,23 @@ button, [role="slider"] { font: inherit; color: inherit; }
   flex: none;
 }
 
+.render-profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #cbbbaa;
+  font-size: 12px;
+}
+.render-profile select {
+  font: inherit;
+  color: #f4efe6;
+  background: #1c1916;
+  border: 1px solid #34302b;
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.topbar a.chip { text-decoration: none; }
+
 .mark {
   margin: 0;
   font-size: 12px;
