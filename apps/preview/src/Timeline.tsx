@@ -230,6 +230,16 @@ export function Timeline(props: {
     el.scrollLeft = (start / duration) * el.scrollWidth;
   }, [spanMs, duration]);
 
+  useEffect(() => {
+    if (fitted) return;
+    const view = viewRef.current;
+    const margin = view.span * 0.08;
+    if (props.playheadMs >= view.start + margin && props.playheadMs <= view.start + view.span - margin) return;
+    const nextStart = clampStart(props.playheadMs - view.span * 0.2, view.span, duration);
+    if (Math.abs(nextStart - view.start) < 1) return;
+    show(view.span, nextStart);
+  }, [props.playheadMs, fitted, duration]);
+
   return (
     <div className="track">
     <div className="track-tools">
