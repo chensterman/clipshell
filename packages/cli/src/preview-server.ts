@@ -8,7 +8,7 @@ import { probeMedia } from "./media.ts";
 import { buildPreviewModel, type PreviewModel } from "./preview-model.ts";
 import { faceIndexRel, readFaceFile } from "./faces-media.ts";
 import { resolveInside, withCaptions, wordIndexSchema, type AssetFacts, type FaceIndex, type WordIndex } from "@clipshell/compile";
-import { applyCaptionStyle, applyClipPatch, captionStyleSchema, isVideoTrack, parseProject, setFaceRole, writeProject, type Project } from "@clipshell/schema";
+import { applyBlurStrength, applyCaptionStyle, applyClipPatch, captionStyleSchema, isVideoTrack, parseProject, setFaceRole, writeProject, type Project } from "@clipshell/schema";
 import { wordIndexRel } from "./index-media.ts";
 import { z } from "zod";
 
@@ -153,6 +153,28 @@ async function handle(
       return;
     }
     await writeFile(io.file, writeProject(next));
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (req.method === "PUT" && url.pathname === "/api/blur-strength") {
+    const body = await readBody(req);
+    let json: { strength?: unknown };
+    try {
+      json = JSON.parse(body) as { strength?: unknown };
+    } catch {
+      sendJson(res, 400, { ok: false, message: "Blur strength was not valid JSON." });
+      return;
+    }
+    if (typeof json.strength !== "number" || !Number.isFinite(json.strength)) {
+      sendJson(res, 400, { ok: false, message: "Blur strength needs a number from 1 to 96." });
+      return;
+    }
+    const project = await loadProject(io.file);
+    if (!project) {
+      sendJson(res, 400, { ok: false, message: "Could not read the reel." });
+      return;
+    }
+    await writeFile(io.file, writeProject(applyBlurStrength(project, json.strength)));
     sendJson(res, 200, { ok: true });
     return;
   }

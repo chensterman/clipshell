@@ -8,6 +8,9 @@ export function App() {
   const [failed, setFailed] = useState("");
   const [session, setSession] = useState<Session>({ playheadMs: 0, selection: null });
   const [playing, setPlaying] = useState(false);
+  const [showBoxes, setShowBoxes] = useState(true);
+  const [showBlur, setShowBlur] = useState(true);
+  const [showSafe, setShowSafe] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const bedRef = useRef<HTMLAudioElement>(null);
   const graph = useRef<{ ctx: AudioContext; videoGain: GainNode; bedGain: GainNode } | null>(null);
@@ -314,6 +317,20 @@ export function App() {
     }).catch(() => {});
   }
 
+  function saveBlurStrength(strength: number) {
+    setModel((current) => (current ? { ...current, blurStrength: strength } : current));
+    void fetch("/api/blur-strength", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ strength }),
+    }).then((response) => {
+      if (!response.ok) return fetch("/api/project").then((again) => again.json() as Promise<PreviewModel>);
+      return null;
+    }).then((body) => {
+      if (body?.clips) setModel(body);
+    }).catch(() => {});
+  }
+
   function saveCaption(style: CaptionStyle) {
     setModel((current) => (current ? { ...current, caption: style } : current));
     void fetch("/api/caption-style", {
@@ -387,6 +404,9 @@ export function App() {
               selectedFace={selection?.kind === "face" ? selection.face ?? null : null}
               size={model.size}
               blurStrength={model.blurStrength}
+              showBoxes={showBoxes && !playing}
+              showBlur={showBlur}
+              showSafe={showSafe}
               caption={model.caption}
               captionFonts={model.captionFonts}
               onCaption={saveCaption}
@@ -418,6 +438,24 @@ export function App() {
             </div>
           </div>
         </section>
+      </div>
+      <div className="overlay-tools">
+        <button type="button" className={showBoxes ? "chip on" : "chip"} aria-pressed={showBoxes} onClick={() => setShowBoxes((value) => !value)}>Boxes</button>
+        <button type="button" className={showBlur ? "chip on" : "chip"} aria-pressed={showBlur} onClick={() => setShowBlur((value) => !value)}>Blur</button>
+        <button type="button" className={showSafe ? "chip on" : "chip"} aria-pressed={showSafe} onClick={() => setShowSafe((value) => !value)}>Safe zones</button>
+        <label className="blur-size">
+          Blur size
+          <input
+            type="range"
+            min={1}
+            max={96}
+            step={1}
+            value={model.blurStrength}
+            aria-label="Blur size"
+            onChange={(event) => saveBlurStrength(Number(event.target.value))}
+          />
+          <span>{model.blurStrength}</span>
+        </label>
       </div>
       <Timeline
         durationMs={model.durationMs}
